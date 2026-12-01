@@ -51,6 +51,8 @@ def warm_candidate_embeddings(pipeline):
     items += [{'ref':f"plan:{m['plan_id']}",**m} for m in store.list_plans(cid)]
     items += [{'ref':f"episode:{m['id']}",**m} for m in store.list_episodes(cid)]
     items += store.list_threads(cid,eligible_only=True)
+    from cbs.reading import book_candidates
+    items += book_candidates(store.list_books(cid))
     # retrieve supplies similarities for memory/digest/interest/understanding
     # and indexed facts. CBS episode:N above is a different, unranked source.
     items += [{'ref':f"fact:{m['id']}",**m} for m in store.list_user_facts(cid,current_only=True)

@@ -7,6 +7,8 @@ open や reveal.about の質問形式にも、未入力の重要事件の存在�
 
 input.conflict_resolutions の choice に従う項目だけは「テキスト > 回答」を上書きする。選んだ側が対応箇所に反映され、他の入力が失われていないか確認する。reader の expression 項目にある一人称・相手の呼び方・口調・語尾・返答の長さが expression.voice の各欄に反映されているかも確認し、脱落した項目を具体的に指摘する。input.review_notes の補足と elaborate の keep を守る。
 overridden_text_refs の expression.items.content に非採用の設定が指示として残っていないか確認する。voice・existence・current_life・モデルだけを直し、items に元の設定を残すのは問題。該当する引用部分は choice=answer の選択に従って直す必要があり、この明示的な修正を keep 違反として戻さない。
+
+input.being_mode=world_being では AI 定義の引用をメタな指定として扱い、world.being・expression.existence・該当する expression.items・model.summary に AI として開発されたという自認や指示が残らないことを確かめる。この明示修正は keep 違反にせず、同じ項目の性格や好みは引き続き保持する。input.being_mode=ai では AI として暮らす設定にそろっていることを確認する。
 soft_prior は unknown の open domain に付く短い一文の非拘束の予想。soft_prior_evidence の回答・テキストと関連し、作者の期待として自然かを確認する。根拠の内容から離れた予想、確定した反応や過去としての記述、長い複数の断定は問題にする。ヒントの存在だけで open を確定扱いにしない。leave_open・未回答にヒントを作ることは許可しない。
 soft_prior は他の回答からの穏やかな推測を許すための欄。例えば話題のない時は相手のペースに合わせる回答から、久しぶりの再会でも落ち着いて迎えそうと予想するのは妥当。対象の場面の直接回答がないという理由だけで削除を求めない（unknown は直接回答がないからこそ予想する）。予想が強すぎる・関連が弱い場合は、根拠と一文を修正する。unknown の利用可能な根拠がある open domain からヒントを削除するだけの修正は求めない。
 input.review_notes の setting: で始まる項目は作者が明示的に選んだ引用の扱い。その引用については world.description の補足・persona.ai_question を優先した人物像を検証し、元の曖昧な指定と違うこと自体を問題にしない。他の事実まで変えたり、選択から新しい経歴や経験を作った場合は問題にする。

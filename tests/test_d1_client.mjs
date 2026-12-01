@@ -40,7 +40,7 @@ for(const [actor,judge,values,selected]of [
     const group=[...root.querySelectorAll('fieldset')].find(f=>f.querySelector('legend')?.textContent==='場面の読み取り');assert(group);
     assert.deepEqual([...group.querySelectorAll('input')].map(e=>e.value),values);
     assert.equal(group.querySelector('input:checked').value,selected);
-    assert(root.textContent.includes('選ぶことに特化したモデルです。'));
+    assert(root.textContent.includes('どの記憶を思い出すかなどを素早く判断する専用モデルです。'));
     await next();
   }else assert(!root.textContent.includes('場面の読み取り'));
   assert(root.textContent.includes('記憶の検索'));

@@ -64,7 +64,9 @@ def describe(trace, model):
     past = []
     for t in (judge.get("past_reference") or {}).get("targets", []):
         flags = ("既知" if t["known"] else "未知") + ("・重要" if t["major"] else "")
-        past.append(f"{t['life_ref']}／{t['aspect']}［{flags}］")
+        aspect = t.get("aspect")
+        suffix = f"／{aspect}" if aspect else ""
+        past.append(f"{t['life_ref']}{suffix}［{flags}］")
     notes = list((trace.get("Packet") or {}).get("output", {}).get("judge_warnings", []))
     for step, item in trace.items():
         if isinstance(item, dict) and item.get("error"):

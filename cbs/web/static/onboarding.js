@@ -1,9 +1,10 @@
 import {api,node,action,icon} from './ui.js';
 import {refreshNews} from './news.js';
+import {onboardingDiagram} from './onboarding-diagrams.js';
 
 export function notice(parent,text='',kind='success'){const e=node('p');parent.append(e);e.update=(text,kind='success')=>{e.className=kind==='error'?'error onboarding-notice':kind==='success'?'onboarding-notice success':'status';e.setAttribute('role',kind==='error'?'alert':'status');e.replaceChildren(...(text&&['success','error'].includes(kind)?[icon(kind)]:[]),node('span',text));e.hidden=!text;return e;};return e.update(text,kind);}
 export const policyDescriptions={may_elaborate:'書いた内容と矛盾しない範囲で、細かいところを補って話します。',keep:'書いた以上のことは足さず、書いた通りに扱います。'};
-export const chapters=['AI','パートナー','くわしく','見た目','声','声で入力','バックアップ'];
+export const chapters=['AI','パートナー','性格・暮らし','見た目','声','声で入力','バックアップ'];
 // The partner chapter's pages; the AI chapter shows its first one, so both count from here.
 export function partnerRoute(bringing='none'){return ['partner','bringing',...(['text','both'].includes(bringing)?['profile']:[]),...(['log','both'].includes(bringing)?['import']:[]),'world','partner-fields','user-fields','summary'];}
 export function onboardingChrome(){document.body.classList.add('onboarding');void refreshNews();for(const id of ['menu','heading','subtitle','steps','counter']){const e=document.getElementById(id);if(e)e.hidden=true;}}
@@ -11,35 +12,47 @@ let choiceId=0;
 export function choiceCards(parent,title,options,value,change,{recommended=options[0]?.[0],label=''}={}){
   const box=node('fieldset',undefined,'qcard');if(title)box.append(node('legend',title));else if(label)box.setAttribute('aria-label',label);const name=`onboarding_${++choiceId}`;
   for(const option of options){
-    const [key,label,description='']=option,row=node('label',undefined,'choice'),input=node('input'),copy=node('span');
+    const [key,label,description='',illustration]=option,row=node('label',undefined,'choice'),input=node('input'),copy=node('span');
     input.type='radio';input.name=name;input.value=key;input.checked=value===key;input.onchange=()=>{if(input.checked)change(key);};
-    copy.append(node(description?'strong':'span',label,description?'':'choice-label'));if(key===recommended)copy.append(node('small','おすすめ','badge'));if(description)copy.append(node('small',description,'choice-description'));row.append(input,copy);box.append(row);
+    copy.append(node(description?'strong':'span',label,description?'':'choice-label'));if(key===recommended)copy.append(node('small','おすすめ','badge'));if(description)copy.append(node('small',description,'choice-description'));
+    row.append(input);if(illustration)row.append(illustration);row.append(copy);box.append(row);
   }
   parent.append(box);return box;
 }
 const mandatory=new Set(['consent','ai','partner','world','review','done']);
 export function renderExplanation(parent,text,name=''){
-  const lines=text.replaceAll('{name}',name).split(/\r?\n/);
+  const lines=text.split(/\r?\n/);
   // Copy without a heading line shows no heading.
-  if(lines[0]?.startsWith('# '))parent.append(node('h2',lines.shift().slice(2)));
+  if(lines[0]?.startsWith('# '))parent.append(node('h2',lines.shift().slice(2).replaceAll('{name}',name)));
   function inline(element,value){
     // A single line break inside a paragraph is kept as a break, as authors expect when editing the copy.
     for(const [n,row]of value.split('\n').entries()){
       if(n)element.append(node('br'));
-      for(const [i,part]of row.split('**').entries())element.append(node(i%2?'strong':'span',part));
+      for(const [i,part]of row.split('**').entries())element.append(node(i%2?'strong':'span',part.replaceAll('{name}',name)));
     }
   }
-  let paragraph=[],list,blanks=0;
-  const flush=()=>{if(paragraph.length){const p=node('p');inline(p,paragraph.join('\n'));parent.append(p);paragraph=[];}};
-  for(const line of lines){
+  let target=parent,paragraph=[],list,blanks=0;
+  const lastDetailsClose=lines.lastIndexOf('+++');
+  const flush=()=>{if(paragraph.length){const p=node('p');inline(p,paragraph.join('\n'));target.append(p);paragraph=[];}};
+  for(const [i,line] of lines.entries()){
     if(!line.trim()){flush();list=null;blanks++;continue;}
+    if(line==='+++'&&target!==parent){flush();list=null;blanks=0;target=parent;continue;}
     // Two or more blank lines make a wider gap than a paragraph break: a pause between topics.
     // Not directly under the heading, which has its own space.
-    if(blanks>=2&&parent.lastElementChild&&parent.lastElementChild.tagName!=='H2')parent.append(node('div',undefined,'explanation-gap'));
+    if(blanks>=2&&target.lastElementChild&&!['H2','SUMMARY'].includes(target.lastElementChild.tagName))target.append(node('div',undefined,'explanation-gap'));
     blanks=0;
+    const summary=line.startsWith('+++ ')&&line.slice(4).trim();
+    if(summary&&target===parent&&i<lastDetailsClose){
+      flush();list=null;
+      target=node('details',undefined,'explanation-details');
+      target.append(node('summary',summary.replaceAll('{name}',name)));parent.append(target);continue;
+    }
+    const marker=/^<!-- diagram:([a-z]+(?:-[a-z]+)*) -->$/.exec(line);
+    const diagram=marker&&onboardingDiagram(marker[1]);
+    if(diagram){flush();list=null;target.append(diagram);continue;}
     // A line of three or more -, _ or * is a horizontal rule, as in Markdown.
-    if(/^\s*([-_*])(\s*\1){2,}\s*$/.test(line)){flush();list=null;parent.append(node('hr',undefined,'explanation-rule'));continue;}
-    if(line.startsWith('- ')){flush();if(!list){list=node('ul');parent.append(list);}const li=node('li');inline(li,line.slice(2));list.append(li);}
+    if(/^\s*([-_*])(\s*\1){2,}\s*$/.test(line)){flush();list=null;target.append(node('hr',undefined,'explanation-rule'));continue;}
+    if(line.startsWith('- ')){flush();if(!list){list=node('ul');target.append(list);}const li=node('li');inline(li,line.slice(2));list.append(li);}
     else {list=null;paragraph.push(line);}
   }
   flush();
@@ -77,6 +90,7 @@ export function setupHelper(parent,{describe=true,label='AI に手伝っても�
   // In the chapter line it is an outlined accent chip so it stays findable; elsewhere the usual outlined button.
   if(header){button.classList.add('setup-help-chip');button.prepend(icon('help'));}
   box.append(status);
+  return box;
 }
 // Screens own their draft values; navigation never reconstructs that state.
 export function sequence(parent,screens,{telemetryFirst=null,showCount=true,setupHelp=true,chapter='AI',visibleChapters=chapters,progressFor,onDone=()=>{},onWelcome}={}){
@@ -90,7 +104,14 @@ export function sequence(parent,screens,{telemetryFirst=null,showCount=true,setu
     parent.classList.toggle('onboarding-centered',screen.id==='welcome');
     const progress=node('nav',undefined,'chapter-progress');progress.setAttribute('aria-label','準備の進み具合');
     const currentChapter=screen.chapter||chapter,chapterIndex=visibleChapters.indexOf(currentChapter);
-    for(const [i,name]of visibleChapters.entries()){const segment=node('span',undefined,i===chapterIndex?'on':i<chapterIndex?'done':'');segment.setAttribute('aria-label',name);if(i===chapterIndex)segment.setAttribute('aria-current','step');progress.append(segment);}
+    for(const [i,name]of visibleChapters.entries()){
+      const segment=node('span',undefined,i===chapterIndex?'on':i<chapterIndex?'done':'');
+      if(name==='見た目'&&visibleChapters[i-1]==='性格・暮らし')segment.classList.add('optional-start');
+      segment.setAttribute('aria-label',name);
+      if(i===chapterIndex)segment.setAttribute('aria-current','step');
+      const label=node('span',name,'chapter-step-label');label.setAttribute('aria-hidden','true');
+      segment.append(label);progress.append(segment);
+    }
     const count=progressFor?.(screen)||{current:index+1,total:screens.length},caption=node('div',undefined,'chapter-caption');caption.append(node('strong',count.label||currentChapter));if(showCount)caption.append(node('span',`${Math.max(1,count.current)} / ${Math.max(1,count.total)}`,'chapter-count'));
     if(screen.id!=='welcome')parent.append(progress,caption);
     const body=node('section',undefined,['welcome','done'].includes(screen.id)?'onboarding-unframed':'card'),buttons=node('div',undefined,'wizard-actions');parent.append(body,buttons);if(jobProgress)body.append(jobProgress);
@@ -112,7 +133,7 @@ export function sequence(parent,screens,{telemetryFirst=null,showCount=true,setu
       action(buttons,screen.skipLabel||'飛ばす',async()=>{const target=await screen.skip?.({body});if(target===false)return;if(target==='done'&&!screens.some(s=>s.id==='done')){await onDone();return;}if(typeof target==='string'){await show(screens.findIndex(s=>s.id===target));return;}const next=screens.findIndex((s,i)=>i>index&&s.explanation);if(next<0)await onDone();else await show(next);});
     }
     if(nextButton){nextButton.disabled=!!screen.pending;buttons.append(nextButton);}
-    if(screen.leave)action(body,'このまとまりの残りは決めないでおく',async()=>{const id=await screen.leave({body});if(id===false)return;await show(screens.findIndex(s=>s.id===id));}).classList.add('quiet');
+    if(screen.leave)action(body,'この章の残りは決めずに進む',async()=>{const id=await screen.leave({body});if(id===false)return;await show(screens.findIndex(s=>s.id===id));}).classList.add('quiet');
     if(screen.id==='done'){body.classList.add('onboarding-done');buttons.classList.add('done-actions');const back=buttons.querySelector('button:not(.primary)');if(back){back.classList.add('quiet');buttons.append(back);}}
     if(screen.id==='welcome')onWelcome?.(body,buttons);
     if(keep&&document.scrollingElement)document.scrollingElement.scrollTop=scrollTop;
@@ -125,7 +146,9 @@ export function accordion(parent,items,{activeIndex,onActive=()=>{}}={}){
   let active=activeIndex??items.findIndex(i=>!i.disabled);const root=node('div');parent.append(root);
   function paint(focus=false){root.replaceChildren();items.forEach((item,index)=>{
     const section=node('section',undefined,'accordion-item'),heading=node('button',undefined,'accordion-row');
-    heading.append(node('span',item.title),node('span',item.disabled?item.reason:(item.summary?.()||'未指定'),'accordion-summary'),icon(active===index?'up':'down'));
+    heading.append(node('span',item.title));
+    if(item.required)heading.append(node('small','必須','badge required-badge'));
+    heading.append(node('span',item.disabled?item.reason:(item.summary?.()||(item.required?'未入力':'おまかせ（余白）')),'accordion-summary'),icon(active===index?'up':'down'));
     heading.type='button';heading.disabled=!!item.disabled;heading.setAttribute('aria-expanded',String(active===index));section.append(heading);root.append(section);
     heading.onclick=()=>{active=active===index?-1:index;onActive(active);paint(true);};
     if(item.disabled)return;

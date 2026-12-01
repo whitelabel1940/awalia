@@ -332,7 +332,7 @@ def create_app(pipeline=None, *, character_id=None, db_path=None, characters_roo
             raise HTTPException(422, str(error)) from None
         except LLMError as error:
             from fastapi.responses import JSONResponse
-            notice = failure_notice(error, pipeline.character.model.display_name)
+            notice = failure_notice(error, pipeline.character.model.display_name, config=pipeline.config)
             return JSONResponse({"detail": notice["message"], **notice}, status_code=502)
 
     @app.get("/api/llm/failures")
@@ -439,11 +439,13 @@ def create_app(pipeline=None, *, character_id=None, db_path=None, characters_roo
     from cbs.web.settings_api import install_settings
     from cbs.web.look_api import install_look
     from cbs.web.stream_api import install_stream
-    from cbs.note import public_note
+    from cbs.note import activity_notes, public_note, timeline_entries
     from cbs.web.knowing_api import install_knowing
     from cbs.web.import_api import install_import
     install_import(app, selected)
     install_knowing(app, selected)
+    from cbs.web.life_api import install_life
+    install_life(app, selected)
     install_settings(app, pipeline, pipelines, settings_dir or pipeline.store.path.parent, selected)
     install_look(app, selected, get_pipeline, characters_root)
     install_stream(app, selected, MessageInput)
@@ -454,18 +456,24 @@ def create_app(pipeline=None, *, character_id=None, db_path=None, characters_roo
     def note(pipeline=Depends(selected)):
         return {**public_note(pipeline), 'share_enabled': not app.state.first_run}
 
-    @app.get('/api/note/activities')
-    def note_activities(week: str, pipeline=Depends(selected)):
+    def note_week_end(week):
         from datetime import date, timedelta
-        from cbs.note import activity_notes
         try:
             start = date.fromisoformat(week)
             if start.isoformat() != week or start.weekday() != 0:
                 raise ValueError()
-            until = (start + timedelta(days=7)).isoformat()
+            return (start + timedelta(days=7)).isoformat()
         except (ValueError, OverflowError):
             raise HTTPException(422, '週の開始日（月曜日）を確認してください。') from None
-        return {'activities': activity_notes(pipeline.store, pipeline.config.character.id, since=week, until=until)}
+
+    @app.get('/api/note/activities')
+    def note_activities(week: str, pipeline=Depends(selected)):
+        return {'activities': activity_notes(pipeline.store, pipeline.config.character.id, since=week, until=note_week_end(week))}
+
+    @app.get('/api/note/timeline')
+    def note_timeline(week: str, pipeline=Depends(selected)):
+        return {'timeline': timeline_entries(pipeline.store, pipeline.config.character.id, since=week, until=note_week_end(week),
+                                             include_monologues=pipeline.config.inner.show_monologue)}
 
     @app.put('/api/note/diaries/{day}/comment')
     def diary_comment(day: str, body: DiaryCommentInput, pipeline=Depends(selected)):

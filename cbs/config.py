@@ -118,11 +118,11 @@ class MemoryConfig(BaseModel):
     candidate_max: int = Field(default=32, ge=1, le=256)
     candidate_min_per_kind: dict[str, int] = Field(default_factory=lambda: {
         'memory': 4, 'fact': 4, 'canon': 2, 'plan': 2, 'episode': 2,
-        'thread': 2, 'digest': 2, 'interest': 2, 'understanding': 2})
+        'thread': 2, 'digest': 2, 'interest': 2, 'understanding': 2, 'book': 0})
 
     @model_validator(mode='after')
     def candidate_limits(self):
-        allowed = {'memory','fact','canon','plan','episode','thread','digest','interest','understanding'}
+        allowed = {'memory','fact','canon','plan','episode','thread','digest','interest','understanding','book'}
         if set(self.candidate_min_per_kind) - allowed or any(v < 0 for v in self.candidate_min_per_kind.values()):
             raise ValueError('candidate minima must be nonnegative counts of known kinds')
         if sum(self.candidate_min_per_kind.values()) > self.candidate_max:
@@ -130,9 +130,11 @@ class MemoryConfig(BaseModel):
         return self
 
     interest_fade_days: int = Field(default=45, gt=0)
-    # Current-self items become established after this many distinct days spanning at least this many days.
+    # Accepted for older user settings. The pipeline uses the wave rules below.
     interest_established_min_days: int = Field(default=3, ge=1)
-    interest_established_min_span_days: int = Field(default=7, ge=0)
+    interest_established_wave_gap_days: int = Field(default=5, ge=1)
+    interest_established_min_waves: int = Field(default=3, ge=1)
+    interest_established_min_span_days: int = Field(default=14, ge=0)
     gap_minutes: int = Field(default=30, gt=0)
     day_boundary_hour: int = Field(default=4, ge=0, le=23)
     max_exchanges: int = Field(default=40, gt=0)
@@ -148,6 +150,14 @@ class MemoryConfig(BaseModel):
         if any(not math.isfinite(v) or not 0 <= v <= 1 for v in values.values()):
             raise ValueError('archived_margins must be finite values between 0 and 1')
         return values
+
+
+class StewardConfig(BaseModel):
+    episodes_per_domain: int = Field(default=12, ge=0)
+
+
+class PacketConfig(BaseModel):
+    learned_per_domain: int = Field(default=10, ge=0)
 
 
 class ToolConfig(BaseModel):
@@ -190,7 +200,23 @@ class IdlePace(BaseModel):
     daily_max: int = Field(ge=0, le=50)
 
 
+class DailyLifeConfig(BaseModel):
+    model_config = {'extra': 'forbid'}
+    enabled: bool = True
+    hours: list[int] = Field(default_factory=lambda: [12, 18, 22], min_length=1, max_length=5)
+    reflection: bool = True
+    details_max: int = Field(default=40, ge=1, le=200)
+
+    @field_validator('hours')
+    @classmethod
+    def valid_hours(cls, values):
+        if any(isinstance(h, bool) or not 0 <= h <= 23 for h in values) or len(set(values)) != len(values):
+            raise ValueError('時刻は重複しない0〜23時を指定してください。')
+        return sorted(values, key=lambda h: (h - 4) % 24)
+
+
 class AutonomyConfig(BaseModel):
+    daily_life: DailyLifeConfig = Field(default_factory=DailyLifeConfig)
     source_refresh_hours: float = Field(default=24, ge=24)
     inner_life: bool = True
     # Existing settings remain effective until the new tool settings are saved.
@@ -476,6 +502,8 @@ class Config(BaseModel):
     tts: TTSConfig = Field(default_factory=TTSConfig)
     stt: STTConfig = Field(default_factory=STTConfig)
     memory: MemoryConfig = Field(default_factory=MemoryConfig)
+    steward: StewardConfig = Field(default_factory=StewardConfig)
+    packet: PacketConfig = Field(default_factory=PacketConfig)
     knowing: KnowingConfig = Field(default_factory=KnowingConfig)
     pipeline: PipelineConfig = Field(default_factory=PipelineConfig)
     autonomy: AutonomyConfig = Field(default_factory=AutonomyConfig)

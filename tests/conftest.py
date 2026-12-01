@@ -44,6 +44,8 @@ def pipeline(character, store, tmp_path):
     # UI-saved settings on this computer must not change the suite's default budgets/timing.
     config = load_config(data_dir=tmp_path / 'settings')
     config.character.id = character.model.character_id
+    # Existing tests isolate information activities. DL1 tests enable their own slots explicitly.
+    config.autonomy.daily_life.enabled = False
     pipeline = TurnPipeline(config, character, store, FakeLLMClient())
     # BK1 integration tests only export isolated character copies, never live trees.
     import shutil

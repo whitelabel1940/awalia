@@ -8,7 +8,8 @@ from cbs import clock
 from cbs.autonomy import inner_life
 from cbs.inner import BASELINE, InnerUpdate, update_inner, update_long_gap
 from cbs.llm import FakeLLMClient
-from cbs.note import public_note
+from cbs.memory import enqueue_pending
+from cbs.note import public_note, timeline_entries
 from cbs.steward import submit
 from cbs.store import Store
 from cbs.web import create_app
@@ -129,6 +130,62 @@ def test_conversation_activity_gap_and_failure_do_not_stop_work(pipeline):
     context = json.loads(call['messages'][0]['content'])
     assert context['character_summary'] and context['signatures'] and context['demeanor']
     assert call['model'] == pipeline.config.models.steward
+
+
+@pytest.mark.parametrize('reason,processed_at,gap_minutes,origin', [
+    ('elapsed', '2026-11-23T08:37:00', 30, 'retroactive'),
+    ('newer_conversation', '2026-11-23T01:12:00', 30, 'retroactive'),
+    ('newer_inner', '2026-11-23T01:12:00', 30, 'retroactive'),
+    ('normal', '2026-11-23T01:12:00', 30, 'llm'),
+    ('before_configured_limit', '2026-11-23T03:06:00', 50, 'llm'),
+    ('at_configured_limit', '2026-11-23T03:07:00', 50, 'retroactive'),
+])
+def test_queued_memory_followup_preserves_current_state_when_retroactive(pipeline, reason, processed_at, gap_minutes, origin):
+    store, cid = pipeline.store, pipeline.config.character.id
+    pipeline.config.memory.gap_minutes = gap_minutes
+    with clock.at('2026-11-23T00:30:00'):
+        apply(pipeline, response={**update(), 'wants': [], 'current_expression': 'smile'})
+        sid = store.create_session(cid)['id']
+    with clock.at('2026-11-23T00:37:00'):
+        ended_at = clock.iso()
+        store.add_turn(sid, 'そろそろ寝よっか', 'おやすみ', {}, created_at='2026-11-23T00:35:00')
+        store.sweep_conversations(force=True)
+        job = store.memory_jobs(character_id=cid)[0]
+    with clock.at('2026-11-23T00:50:00'):
+        if reason == 'newer_conversation':
+            store.add_turn(sid, 'まだ起きてる？', '起きてるよ', {})
+        if reason == 'newer_inner':
+            apply(pipeline, 'event:2', {**update('event:2'), 'wants': [], 'current_expression': 'shy'})
+
+    ref = f"memory_job:{job['id']}"
+    with clock.at(processed_at):
+        before_feeling = store.current_feeling(cid)
+        before_face = store.resident_expression(cid)
+        call_start = len(pipeline.client.calls)
+        pipeline.client.inner_update_responses.append({**update(ref, energy='低い'), 'current_expression': 'thinking'})
+        pipeline.client.monologue_responses.append({'text': 'お布団に入って、ゆっくり休めるといいな。'})
+        enqueue_pending(pipeline)
+        pipeline.wait_for_steward()
+
+        state = store.list_inner_states(cid)[-1]
+        assert (state['trigger_ref'], state['origin'], state['created_at']) == (ref, origin, clock.iso())
+        assert state['levels']['energy'] == '低い'
+        if origin == 'retroactive':
+            assert store.current_feeling(cid) == before_feeling
+            assert store.resident_expression(cid) == before_face
+        else:
+            assert store.current_feeling(cid) == state
+            assert store.resident_expression(cid)['expression'] == 'thinking'
+        assert store.list_inner_updates(cid)[-1]['status'] == 'completed'
+        assert any(t['trigger_ref'] == ref and t['motive'] == update(ref)['wants'][0]['motive']
+                   for t in store.list_threads(cid))
+        mono = store.list_monologues(cid)[-1]
+        assert (mono['trigger_ref'], mono['created_at'], mono['text']) == (
+            ref, clock.iso(), 'お布団に入って、ゆっくり休めるといいな。')
+        entry = next(e for e in timeline_entries(store, cid) if e['id'] == f"monologue:{mono['id']}")
+        assert (entry['created_at'], entry['expression'], entry['text']) == (ended_at, 'thinking', mono['text'])
+        call = next(c for c in pipeline.client.calls[call_start:] if c.get('schema', {}).get('title') == 'InnerUpdate')
+        assert json.loads(call['messages'][0]['content'])['event']['ended_at'] == clock.stamp(ended_at)
 
 
 @pytest.mark.parametrize('speak', [True, False])

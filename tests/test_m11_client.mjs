@@ -30,8 +30,8 @@ globalThis.fetch=async(path,options={})=>{
 const tick=()=>new Promise(r=>setTimeout(r,20));
 const click=async(text,scope=document)=>{const b=[...scope.querySelectorAll('button')].find(e=>e.textContent===text);assert(b,`Missing ${text}`);const pending=b.onclick();await tick();return pending;};
 await import('../cbs/web/static/user.js');await tick();await tick();
-const tabs=[...document.querySelectorAll('[role=tab]')];assert.deepEqual(tabs.map(e=>e.textContent),['テスト係のこと','ふたりのこと','あなたのこと']);
-await tabs[2].onclick();await tick();assert.equal(tabs[2].getAttribute('aria-selected'),'true');
+const tabs=[...document.querySelectorAll('[role=tab]')];assert.deepEqual(tabs.map(e=>e.textContent),['テスト係の時間','テスト係のこと','ふたりのこと','あなたのこと']);
+await tabs[3].onclick();await tick();assert.equal(tabs[3].getAttribute('aria-selected'),'true');
 assert(document.body.textContent.includes('なぜそう思った？'));assert(document.body.textContent.includes('〜みたい'));
 const inferenceCard=[...document.querySelectorAll('section')].find(s=>s.querySelector('h3')?.textContent==='あなたについての理解');
 assert(inferenceCard?.querySelector('input[type=checkbox]'));
@@ -54,7 +54,7 @@ const forgotten=click('忘れて');await tick();await click('忘れて',document
 // Loading category controls must not append them to the other tab after a fast switch.
 await tabs[0].onclick();let releaseCategories;const categoryGate=new Promise(r=>releaseCategories=r),normalFetch=globalThis.fetch;
 globalThis.fetch=async(path,options={})=>{if(path.split('?')[0]==='/api/note/private-settings'&&!options.method)await categoryGate;return normalFetch(path,options);};
-const showingYou=tabs[2].onclick();await tick();await tabs[0].onclick();releaseCategories();await showingYou;globalThis.fetch=normalFetch;
+const showingYou=tabs[3].onclick();await tick();await tabs[0].onclick();releaseCategories();await showingYou;globalThis.fetch=normalFetch;
 assert(!document.getElementById('notebook-panel').textContent.includes('プライベートなことの気にかけ方'));
 const {inferenceSetting}=await import('../cbs/web/static/knowing.js');const parent=document.createElement('section');document.body.append(parent);await inferenceSetting(parent,data);
 const stopped=parent.querySelector('input');stopped.checked=true;await stopped.onchange();assert(!calls.some(c=>c.route==='/api/note/inference'));

@@ -24,10 +24,10 @@ globalThis.fetch=async(path,options={})=>{
 const tick=()=>new Promise(r=>setTimeout(r,25));
 await import('../cbs/web/static/user.js');await tick();await tick();
 const tabs=[...document.querySelectorAll('[role=tab]')];
-assert.deepEqual(tabs.map(t=>t.textContent),['ソラのこと','ふたりのこと','あなたのこと']);
+assert.deepEqual(tabs.map(t=>t.textContent),['ソラの時間','ソラのこと','ふたりのこと','あなたのこと']);
 assert.equal(document.documentElement.dataset.accent,'mauve');
 assert.equal(document.querySelector('.brand img').alt,'Awalia');
-await tabs[1].onclick();await tick();
+await tabs[2].onclick();await tick();
 assert(document.body.textContent.includes('ふたりの合言葉'));
 assert(document.body.textContent.includes('<img src=x onerror=alert(1)>'));
 assert.equal(document.querySelectorAll('#notebook-panel img').length,0);
@@ -54,13 +54,13 @@ await button('直す').onclick();input=document.querySelector('.diary-user-comme
 await button('コメントを保存').onclick();assert.equal(document.querySelector('.diary-comment-text'),null);
 input=document.querySelector('.diary-user-comment textarea');assert.equal(input.value,'');input.value='  <b>あなたから</b>\n次の行  ';input.dispatchEvent(new window.Event('input'));
 await button('コメントを保存').onclick();assert.equal(document.querySelector('.diary-comment-text').textContent,'<b>あなたから</b>\n次の行');assert(!document.querySelector('.diary-user-comment b'));
-await tabs[2].onclick();assert(!document.body.textContent.includes('ふたりの合言葉'));
-await tabs[1].onclick();await [...document.querySelectorAll('button')].find(b=>b.textContent==='合ってる').onclick();
+await tabs[3].onclick();assert(!document.body.textContent.includes('ふたりの合言葉'));
+await tabs[2].onclick();await [...document.querySelectorAll('button')].find(b=>b.textContent==='合ってる').onclick();
 assert.equal(document.querySelector('.diary-user-comment textarea'),null);assert.equal(document.querySelector('.diary-comment-text').textContent,'前のコメント','reopening reads the saved comment from the server');
 assert(calls.some(c=>c.route==='/api/note/understandings/4'&&JSON.parse(c.body).action==='agree'));
-tabs[1].onkeydown({key:'ArrowRight',preventDefault(){}});await tick();assert.equal(tabs[2].getAttribute('aria-selected'),'true');
-tabs[2].onkeydown({key:'ArrowRight',preventDefault(){}});await tick();assert.equal(tabs[0].getAttribute('aria-selected'),'true');
+tabs[2].onkeydown({key:'ArrowRight',preventDefault(){}});await tick();assert.equal(tabs[3].getAttribute('aria-selected'),'true');
+tabs[3].onkeydown({key:'ArrowRight',preventDefault(){}});await tick();assert.equal(tabs[0].getAttribute('aria-selected'),'true');
 const {applyAccent,accents,applyTheme}=await import('../cbs/web/static/theme.js');
 assert.deepEqual(Object.keys(accents),['mauve','madder','evergreen','charcoal']);
 for(const theme of ['system','light','dark']){applyTheme(theme);assert.equal(document.documentElement.dataset.theme,theme);assert(document.getElementById('brand-favicon').href.endsWith(`icon-${theme==='dark'?'dark':'light'}.svg`));for(const accent of Object.keys(accents)){applyAccent(accent);assert.equal(document.documentElement.dataset.accent,accent);}}
-console.log('PASS DI1/AW1 offline DOM: three tabs, shared controls, escaped diary, comment save, keyboard, accent migration and themes');
+console.log('PASS DI1/AW1 offline DOM: four tabs, shared controls, escaped diary, comment save, keyboard, accent migration and themes');

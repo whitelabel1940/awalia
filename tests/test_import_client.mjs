@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
+import {readFileSync} from 'node:fs';
 const require=createRequire(import.meta.url),{JSDOM}=require('../.tmp/m9b_dom/node_modules/jsdom');
 const dom=new JSDOM('<div id="error"></div><main id="root"></main>',{url:'https://unit.invalid/?character=fixture',runScripts:'outside-only'});
 for(const k of ['window','document','location','localStorage'])globalThis[k]=dom.window[k];
@@ -10,6 +11,7 @@ globalThis.fetch=async(path,options={})=>{
   const route=path.split('?')[0],body=options.body?JSON.parse(options.body):undefined;calls.push({route,body});
   let data;
   if(route==='/api/import')data=[state];
+  else if(route==='/api/onboarding/import_help')data={text:readFileSync(new URL('../onboarding/import_help.md',import.meta.url),'utf8')};
   else if(route==='/api/import/start'){assert.equal(body.confirmed,true);state={...state,status:'completed',completed:2,percent:100};data=state;}
   else if(route==='/api/import/batch/undo'){state={...state,status:'undone'};data=state;}
   else if(route==='/api/import/preview')data={preview_id:'p',conversations:[
@@ -22,6 +24,16 @@ globalThis.fetch=async(path,options={})=>{
 };
 const {openImport}=await import('../cbs/web/static/import.js');
 await openImport(document.getElementById('root'));
+const help=document.querySelector('.import-help'),details=help.querySelector('details.explanation-details');
+assert.equal(help.querySelector(':scope > p strong').textContent,'取り込み方');
+assert(help.querySelector(':scope > figure[data-diagram=import-guides]'));
+assert([...help.querySelectorAll(':scope > p')].some(p=>p.textContent.includes('会話ファイルなしで人物像づくりへ')));
+assert(!details.open);
+assert.equal(details.querySelector('summary').textContent,'詳しい書き出し手順を見る');
+assert.deepEqual([...details.querySelectorAll('li')].map(li=>li.textContent.split('：')[0]),['ChatGPT','Claude','Gemini']);
+assert(details.textContent.includes('zip ファイルをそのまま選べます')&&details.textContent.includes('配布元が ai-chat-exporter.com'));
+details.querySelector('summary').click();assert(details.open);
+details.querySelector('summary').click();assert(!details.open);
 const button=text=>[...document.querySelectorAll('button')].find(b=>b.textContent===text);
 await button('続きから再開').onclick();assert(document.body.textContent.includes('会話を覚えました'));
 await button('この取り込みをまとめて取り消す').onclick();assert(document.body.textContent.includes('取り込みを取り消しました'));

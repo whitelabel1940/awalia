@@ -16,6 +16,7 @@ def test_copy_missing_invalid_utf8_and_literal_html(tmp_path):
     for screen in TITLES:
         copy = explanation(screen)
         assert (screen in ('consent', 'done') or copy['text'].startswith('# ')) and '???' not in copy['text']
+    assert explanation('export', tmp_path)['text'] == '# バックアップ'
 
 
 def test_consent_saved_once_server_timestamp_and_version(pipeline, tmp_path):
@@ -33,7 +34,10 @@ def test_consent_saved_once_server_timestamp_and_version(pipeline, tmp_path):
     assert client.get('/api/onboarding/unknown').status_code == 404
     # Copy for part of a screen (the import panel) is served the same way, without a heading.
     help_copy = client.get('/api/onboarding/import_help').json()
-    assert 'ChatGPT' in help_copy['text'] and help_copy['version']
+    assert help_copy['text'].startswith('**取り込み方**')
+    intro, details = help_copy['text'].split('+++ 詳しい書き出し手順を見る\n')
+    assert '<!-- diagram:import-guides -->' in intro
+    assert 'ChatGPT' in details and details.rstrip().endswith('+++') and help_copy['version']
     assert explanation('import_help', tmp_path) == {'text': '', 'version': hashlib.sha256(b'').hexdigest()}
 
 

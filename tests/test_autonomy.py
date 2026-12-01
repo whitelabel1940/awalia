@@ -1,11 +1,13 @@
 from cbs.config import ROOT
 import json
+from unittest.mock import Mock
 import pytest
 from fastapi.testclient import TestClient
 
 from cbs import clock, probe
 from cbs.autonomy import catch_up, inner_life, quiet_hours
 from cbs.llm import FakeLLMClient, LLMError, RoutingLLMClient
+from cbs.note import fill_activity_notes
 from cbs.pipeline import PreJudge, assemble_packet
 from cbs.steward import submit
 from cbs.web import create_app
@@ -49,6 +51,31 @@ def test_budgets_and_day_reset(pipeline):
     with clock.at('2026-10-04 12:00'):
         execute(pipeline)
         assert len(pipeline.store.list_activities('fixture')) == 7
+
+
+def test_prepare_share_saves_activity_and_counts_budget_without_note_generation(pipeline, monkeypatch):
+    cid, store = 'fixture', pipeline.store
+    update_inner = Mock()
+    fill_notes = Mock()
+    monkeypatch.setattr('cbs.inner.update_inner', update_inner)
+    monkeypatch.setattr('cbs.note.fill_activity_notes', fill_notes)
+    pipeline.client.text_responses = ['話す内容を整えた']
+    with clock.at('2026-10-03 12:00'):
+        remaining = store.autonomy_budget(cid)['activities_remaining']
+        execute(pipeline, 'prepare_share')
+        assert store.autonomy_budget(cid)['activities_remaining'] == remaining - 1
+
+    saved, = store.list_activities(cid)
+    assert (saved['kind'], saved['status'], saved['summary']) == ('prepare_share', 'completed', '話す内容を整えた')
+    assert store.list_threads(cid)[0]['source_ref'] == saved['ref']
+    update_inner.assert_not_called()
+    fill_notes.assert_not_called()
+
+    fill_activity_notes(pipeline)
+    with store.connect() as db:
+        assert db.execute('SELECT 1 FROM inner_states').fetchone() is None
+        assert db.execute('SELECT 1 FROM monologues').fetchone() is None
+        assert db.execute('SELECT 1 FROM note_entries').fetchone() is None
 
 
 def test_different_world_cannot_search_even_if_realistic(pipeline):

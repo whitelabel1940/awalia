@@ -1,6 +1,14 @@
 // Only wording and explicit input assignments live here. The Reader finds conflicts.
 export const aiQuestionChoices={immersive:'人として答える',playful:'はっきりさせずにかわす',honest:'正直に答える'};
-export function aiQuestionConflict(value,quote,imported=false){return `基本と世界で「${aiQuestionChoices[value]}」を選びましたが、${imported?'設定文や前の会話':'設定文'}には「${quote}」とあります。`;}
+export const contactChoices={A:'同じ世界で、離れて暮らす',B1:'近くに住んでいる',B2:'一緒に暮らす',C:'別の世界から画面越しに'};
+export function beingWarnings(mode,aiQuestion,contact){
+  const notes=[];
+  if(mode==='ai'&&aiQuestion==='immersive')notes.push('AI として暮らす設定で、「AI なの？」と聞かれたら人として答えます。');
+  if(mode==='ai'&&contact==='B2')notes.push('AI として暮らす設定で、あなたと同じ家に住みます。');
+  if(mode==='world_being'&&aiQuestion==='honest')notes.push('この世界の存在として暮らす設定で、「AI なの？」と真剣に聞かれたら AI だと答えます。');
+  return notes.join('');
+}
+export function aiQuestionConflict(value,quote,imported=false){return `パートナーの設定で「${aiQuestionChoices[value]}」を選びましたが、${imported?'設定文や前の会話':'設定文'}には「${quote}」とあります。`;}
 export const settingTemplates={
   source:{question:'設定文と前の会話、どちらに合わせる？',choices:{setting:'設定文に合わせる',conversation:'前の会話に合わせる'}},
   ai:{question:'「AI なの？」と聞かれたら、どう答える？',choices:aiQuestionChoices},

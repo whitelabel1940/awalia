@@ -32,16 +32,17 @@ def context():
 @pytest.mark.parametrize('past', [False, True])
 def test_assembly_and_conditional_past(pipeline, past):
     ctx = context()
+    ctx['life_history_elements'] = [{'id': ref} for ref in (
+        'unknown-important', 'unselected', 'known-detail', 'known-important', 'unknown-detail')]
     q = questions_for(ctx)
     assert q['domain_0']['instructions'] == 'domains_touched: d '
     assert 'memory_0_private_topic_current' in q and 'memory_1_private_topic_current' not in q
     client = FakeLLMClient(decision_responses=[answers(q, {
         'emotional_weight': '2', 'user_disclosure': True, 'asks_about_past': past,
         'domain_0': 'direct', 'signature_0': True, 'reveal_secret': 'secret', 'reveal_manner': 'sincere',
-        'past_0': 'unknown_major', 'memory_0_relevant_now': 'yes', 'memory_0_private_topic_current': 'yes'})],
-        past_reference_responses=[{'asks_about_past': True, 'targets': [
-            {'life_ref': 'life', 'aspect': 'cause', 'known': True, 'major': False},
-            {'life_ref': 'alien', 'aspect': 'cause', 'known': True, 'major': False}]}])
+        'past_0': 'unknown_major', 'past_1': 'none', 'past_2': 'known_minor',
+        'past_3': 'known_major', 'past_4': 'unknown_minor',
+        'memory_0_relevant_now': 'yes', 'memory_0_private_topic_current': 'yes'})])
     metadata = {}
     result = prejudge(client, pipeline.config, 'system', [{'role': 'user', 'content': json.dumps(ctx)}], metadata)
     j = result.parsed
@@ -49,14 +50,39 @@ def test_assembly_and_conditional_past(pipeline, past):
     assert j.domains_touched[0].id == 'd' and j.signatures_relevant == ['s']
     assert j.reveal_request.secret_id == 'secret' and j.reveal_request.manner == 'sincere'
     assert j.memory_use[0].private_topic_current == 'yes' and j.memory_use[1].private_topic_current == 'no'
-    calls = [c for c in client.calls if c.get('schema', {}).get('title') == 'PastReference']
-    assert len(calls) == int(past)
+    assert not any(c.get('schema', {}).get('title') == 'PastReference' for c in client.calls)
+    assert 'past_reference' not in metadata
+    assert j.past_reference.asks_about_past is past
     if past:
         assert [t.model_dump() for t in j.past_reference.targets] == [
-            {'life_ref': 'life', 'aspect': 'cause', 'known': False, 'major': True}]
+            {'life_ref': 'unknown-important', 'aspect': '', 'known': False, 'major': True},
+            {'life_ref': 'known-detail', 'aspect': '', 'known': True, 'major': False},
+            {'life_ref': 'known-important', 'aspect': '', 'known': True, 'major': True},
+            {'life_ref': 'unknown-detail', 'aspect': '', 'known': False, 'major': False}]
     else:
-        assert not j.past_reference.targets
+        assert j.past_reference.targets == []
     assert 'original_messages' not in json.dumps(metadata) and 'request' not in metadata
+
+
+@pytest.mark.parametrize('elements', [[{'id': 'life'}], []])
+def test_past_question_without_selected_targets(pipeline, elements):
+    ctx = context()
+    ctx['life_history_elements'] = elements
+    q = questions_for(ctx)
+    client = FakeLLMClient(decision_responses=[answers(q, {'asks_about_past': True})])
+    result = prejudge(client, pipeline.config, 'system', [{'role': 'user', 'content': json.dumps(ctx)}],
+                      {}, past_text='legacy D2 prompt')
+    assert result.parsed.past_reference.model_dump() == {'asks_about_past': True, 'targets': []}
+
+
+def test_probe_describes_past_targets_with_and_without_aspect(character):
+    from cbs.probe import describe
+
+    trace = {'Packet': {'input': {'past_reference': {'targets': [
+        {'life_ref': 'life1', 'aspect': '', 'known': False, 'major': True},
+        {'life_ref': 'life2', 'aspect': '口癖', 'known': False, 'major': False},
+    ]}}}}
+    assert describe(trace, character.model)['past'] == 'life1［未知・重要］<br>life2／口癖［未知］'
 
 
 @pytest.mark.parametrize('failure', [TimeoutError(), ConnectionError(), DecisionError('http', status=503), {'answers': {}}])

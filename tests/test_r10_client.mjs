@@ -17,7 +17,7 @@ globalThis.fetch=async(url,options={})=>{
   if(path==='/api/settings'){if(body){if(body.models)cfg.models=body.models;if(body.llm)Object.assign(cfg.llm,body.llm);}data=cfg;}
   else if(path==='/api/onboarding/state')data={consent:{at:'test'}};
   else if(path==='/api/onboarding/setup-helper'){if(helperFailure)return new Response('{}',{status:500});data={text:guide,source:'bundled'};}
-  else if(path.startsWith('/api/onboarding/'))data={text:'# AI について\n\n説明です。'};
+  else if(path.startsWith('/api/onboarding/'))data={text:'# AI について\n\n説明です。\n\n___\n\n相談の案内です。'};
   else if(path==='/api/settings/connection'){if(fail)return new Response(JSON.stringify({detail:'接続できません'}),{status:422});data={status:'connected'};}
   else if(path==='/api/telemetry/step')data={};
   else assert.fail(`Unexpected request: ${path}`);
@@ -35,6 +35,8 @@ function fallback(){const input=root.querySelector('textarea');assert(input?.rea
 reset();void onboardingAI(root);await tick();assert(!calls.includes('/api/onboarding/setup-helper'));await next();
 // On the AI page the author's copy explains the button, so the built-in line is not repeated.
 assert(helper());assert(!root.textContent.includes(description));assert(root.textContent.indexOf('説明です。')<root.textContent.indexOf('AI に手伝ってもらう'));assert(!calls.includes('/api/onboarding/setup-helper'));
+assert(helper().closest('.setup-helper').textContent.includes('相談の案内です。'));
+assert(!helper().closest('.setup-helper').textContent.includes('説明です。'));
 let copied;
 Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{copied=text;}},configurable:true});
 await click('AI に手伝ってもらう');assert.equal(copied,expectedText());assert([...root.querySelectorAll('[role=status]')].some(e=>e.textContent==='コピーしました。ChatGPT や Claude など、普段使っている AI に貼って質問してみてください。'));assert(!root.querySelector('textarea'));

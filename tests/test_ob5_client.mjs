@@ -47,12 +47,12 @@ await flow.go('partner-fields');await click([...root.querySelectorAll('button')]
 const before=scrolls;await choose('SF');assert.equal(scrolls,before);
 await click('次の項目へ');assert.equal(document.activeElement,scrolled);assert(scrolled.textContent.startsWith('地域'));
 await click([...root.querySelectorAll('button')].find(e=>e.textContent.startsWith('あなたとの接点')).textContent);
-assert.equal(root.querySelector('.badge').closest('label').querySelector('input').value,'C');assert(root.querySelector('input[value=B2]').checked);
+assert.equal(root.querySelector('.choice .badge'),null);assert(root.querySelector('input[value=B2]').checked);
 await click([...root.querySelectorAll('button')].find(e=>e.textContent.startsWith('「AI なの？')).textContent);
 assert.equal(new Set([...root.querySelectorAll('.choice-description')].map(e=>e.textContent)).size,3);
 await click([...root.querySelectorAll('button')].find(e=>e.textContent.startsWith('世界観')).textContent);await choose('現代の日本以外');
 await click([...root.querySelectorAll('button')].find(e=>e.textContent.startsWith('あなたとの接点')).textContent);
-assert.equal(root.querySelector('.badge').closest('label').querySelector('input').value,'A');assert(root.querySelector('input[value=B2]').checked);
+assert.equal(root.querySelector('.choice .badge'),null);assert(root.querySelector('input[value=B2]').checked);
 const snapshot=JSON.stringify(data);
 await flow.go('review');assert(root.querySelector('[role=alert]'));assert(!root.textContent.includes('AI の設定を見直す'));assert(root.textContent.includes('下の「もう一度まとめる」から、もう一度試してください'));assert(!root.textContent.includes('AI の設定を確'));
 await click('もう一度まとめる');assert(!root.textContent.includes('AI の設定を見直す'));

@@ -7,7 +7,7 @@ import pytest
 from pydantic import ValidationError
 
 from cbs import clock
-from cbs.interests import salience, timed_interest
+from cbs.interests import count_interest_waves, salience, timed_interest
 from cbs.llm import FakeLLMClient
 from cbs.memory import HaruExpressed, daily_maintenance
 from cbs.pipeline import NewCanon, PreJudge, assemble_packet
@@ -16,11 +16,9 @@ from cbs.store import Store
 EMPTY = {'claims': [], 'ledger_updates': [], 'new_canon': []}
 
 
-@pytest.fixture(autouse=True)
-def two_day_rule(request):
-    # Most rule tests below were written for "2 distinct days"; the default (3 days over 7 days) is tested separately.
-    if 'pipeline' in request.fixturenames:
-        request.getfixturevalue('pipeline').store.interest_rules = {'min_days': 2, 'min_span_days': 0}
+@pytest.fixture
+def legacy_two_day_rule(pipeline):
+    pipeline.store.interest_rules = {'min_days': 2, 'min_span_days': 0}
 
 
 def proposal(operation='new', interest_id=None, kind='curiosity', detail='お香が気になる', turns=None):
@@ -40,7 +38,7 @@ def express(pipeline, when, operation='new', interest_id=None, **kwargs):
         return next(i for i in pipeline.store.list_interests('fixture') if i['origin'] == 'conversation')
 
 
-def test_two_distinct_days_and_conversations_not_same_day(pipeline):
+def test_two_distinct_days_and_conversations_not_same_day(pipeline, legacy_two_day_rule):
     first = express(pipeline, '2026-09-01 20:00')
     second = express(pipeline, '2026-09-01 22:00', 'reinforce', first['id'])
     assert second['status'] == 'tentative' and second['mention_count'] == 2
@@ -51,6 +49,7 @@ def test_two_distinct_days_and_conversations_not_same_day(pipeline):
 
 
 def test_single_conversation_crossing_midnight_not_established(pipeline):
+    pipeline.store.interest_rules = {'min_waves': 1}
     with clock.at('2026-09-01 23:50'):
         sid = pipeline.store.create_session('fixture')['id']
         first = pipeline.store.add_turn(sid, '話', '好き', {})
@@ -61,10 +60,12 @@ def test_single_conversation_crossing_midnight_not_established(pipeline):
             'user_facts': [], 'haru_expressed': [proposal(turns=[first, second])]}]
         pipeline.close_conversation(sid)
         pipeline.wait_for_steward()
-    assert next(i for i in pipeline.store.list_interests('fixture') if i['origin'] == 'conversation')['status'] == 'tentative'
+    interest = next(i for i in pipeline.store.list_interests('fixture') if i['origin'] == 'conversation')
+    assert interest['progress']['waves'] == 1
+    assert interest['status'] == 'tentative'
 
 
-def test_days_follow_partner_reply_not_user_input_at_day_start(pipeline):
+def test_days_follow_partner_reply_not_user_input_at_day_start(pipeline, legacy_two_day_rule):
     # The day starts at 4am: a 3:59 message answered at 4:01 counts on the new day.
     with clock.at('2026-09-02 03:59'):
         sid = pipeline.store.create_session('fixture')['id']
@@ -85,19 +86,23 @@ def test_days_follow_partner_reply_not_user_input_at_day_start(pipeline):
     assert next_day['status'] == 'established'
 
 
-def test_change_keeps_history_and_new_position_requires_new_days(pipeline):
+def test_change_keeps_history_and_new_position_requires_new_waves(pipeline):
     first = express(pipeline, '2026-08-01 20:00', kind='dislike', detail='お香は苦手')
-    express(pipeline, '2026-08-02 20:00', 'reinforce', first['id'])
-    changed = express(pipeline, '2026-08-10 20:00', 'change', first['id'], kind='like', detail='軽いお香は好き')
+    established = express(pipeline, '2026-08-15 20:00', 'reinforce', first['id'])
+    assert established['status'] == 'established'
+    changed = express(pipeline, '2026-08-20 20:00', 'change', first['id'], kind='like', detail='軽いお香は好き')
     assert changed['status'] == 'tentative' and changed['kind'] == 'like'
+    assert changed['progress'] == {'days': 1, 'span_days': 0, 'waves': 1}
     assert changed['history'][-1]['before']['kind'] == 'dislike'
     assert changed['history'][-1]['after']['detail'] == '軽いお香は好き'
     assert len(changed['evidence']) == 3
-    revived = express(pipeline, '2026-08-11 20:00', 'reinforce', first['id'])
+    reinforced = express(pipeline, '2026-08-25 20:00', 'reinforce', first['id'])
+    assert reinforced['status'] == 'tentative'
+    revived = express(pipeline, '2026-09-03 20:00', 'reinforce', first['id'])
     assert revived['status'] == 'established'
 
 
-def test_exact_fade_boundary_revival_and_author_protection(pipeline):
+def test_exact_fade_boundary_revival_and_author_protection(pipeline, legacy_two_day_rule):
     first = express(pipeline, '2026-08-01 20:00')
     express(pipeline, '2026-08-02 20:00', 'reinforce', first['id'])
     with clock.at('2026-09-16 19:59:59'):
@@ -115,6 +120,32 @@ def test_exact_fade_boundary_revival_and_author_protection(pipeline):
     with clock.at('2028-10-01 20:00'):
         pipeline.store.fade_interests('fixture', 45)
         assert all(i['status'] == 'established' for i in pipeline.store.list_interests('fixture') if i['origin'] == 'author')
+
+
+def test_activity_interest_fades_once_at_45_days_and_author_is_protected(store, character):
+    with clock.at('2026-08-01 20:00'):
+        store.initialize_interests(character)
+        with store.connect() as db:
+            interest_id = db.execute(
+                "INSERT INTO interests (character_id, topic, kind, detail, origin, status, first_seen, last_seen) "
+                "VALUES ('fixture', '白檀', 'curiosity', '香りが気になる', 'activity', 'established', ?, ?)",
+                (clock.iso(), clock.iso())).lastrowid
+
+    with clock.at('2026-09-15 19:59:59'):
+        store.fade_interests('fixture', 45)
+        activity = next(i for i in store.list_interests('fixture') if i['id'] == interest_id)
+        assert activity['status'] == 'established'
+        assert not activity['history']
+
+    with clock.at('2026-09-15 20:00'):
+        store.fade_interests('fixture', 45)
+        store.fade_interests('fixture', 45)
+        items = store.list_interests('fixture')
+        activity = next(i for i in items if i['id'] == interest_id)
+        assert activity['status'] == 'fading'
+        assert [entry['operation'] for entry in activity['history']] == ['fade']
+        authors = [i for i in items if i['origin'] == 'author']
+        assert authors and all(i['status'] == 'established' and not i['history'] for i in authors)
 
 
 def test_weaken_and_invalid_reference_do_not_mutate_author(pipeline):
@@ -254,7 +285,9 @@ def test_slim_judges_preserve_packet_sources_and_active_plans(pipeline, mode):
     assert set(pre['signatures'][0]) == {'id', 'when'}
     assert set(pre['life_history_elements'][0]) == {'id', 'description'}
     post = json.loads(trace['Check']['request']['messages'][0]['content'])
-    assert 'author_model' not in post and post['packet'] == trace['Packet']['output']
+    expected = dict(trace['Packet']['output'])
+    assert post['private_facts_policy'] == expected.pop('private_facts_policy')
+    assert 'author_model' not in post and post['packet'] == expected
     assert 12 in {f['id'] for f in post['canon_facts']} and len(post['canon_facts']) <= 7
     assert post['plans'][0]['state'] == 'proposed'
 
@@ -301,12 +334,34 @@ def test_reply_embedding_failure_keeps_packet_and_warns_in_both_modes(pipeline, 
     tr = pipeline.store.get_trace(result['turn_id'])
     assert tr['Check']['warnings'] and not tr['Check'].get('error')
     post = json.loads(tr['Check']['request']['messages'][0]['content'])
-    assert post['packet'] == tr['Packet']['output']
+    expected = dict(tr['Packet']['output'])
+    assert post['private_facts_policy'] == expected.pop('private_facts_policy')
+    assert post['packet'] == expected
     assert post['canon_facts'][0]['id'] == 8 and post['plans'][0]['state'] == 'proposed'
 
 
-def test_default_rule_needs_three_days_over_a_week(pipeline):
-    pipeline.store.interest_rules = {'min_days': 3, 'min_span_days': 7}
+def test_count_interest_waves_sorts_and_deduplicates_days():
+    assert count_interest_waves([], 5) == 0
+    assert count_interest_waves(['2026-09-09', '2026-09-01', '2026-09-05', '2026-09-01'], 5) == 1
+    assert count_interest_waves(['2026-09-10', '2026-09-01', '2026-09-05', '2026-09-01'], 5) == 2
+
+
+@pytest.mark.parametrize('days, expected_waves, expected_status', [
+    ([1, 2, 3], 1, 'tentative'),
+    ([1, 2, 3, 8], 2, 'tentative'),
+    ([1, 15], 2, 'established'),
+    ([1, 6, 11], 3, 'established'),
+])
+def test_default_wave_rule(pipeline, days, expected_waves, expected_status):
+    item = express(pipeline, f'2026-09-{days[0]:02d} 20:00')
+    for day in days[1:]:
+        item = express(pipeline, f'2026-09-{day:02d} 20:00', 'reinforce', item['id'])
+    assert item['status'] == expected_status
+    assert item['progress'] == {'days': len(days), 'span_days': days[-1] - days[0], 'waves': expected_waves}
+
+
+def test_legacy_rule_defaults_to_a_week_span(pipeline):
+    pipeline.store.interest_rules = {'min_days': 3}
     first = express(pipeline, '2026-09-01 20:00')
     assert express(pipeline, '2026-09-02 20:00', 'reinforce', first['id'])['status'] == 'tentative'
     assert express(pipeline, '2026-09-04 20:00', 'reinforce', first['id'])['status'] == 'tentative'  # 3 days, span 3

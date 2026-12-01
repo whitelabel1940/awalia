@@ -84,11 +84,15 @@ export function apiError(data) {
     {kind:data.kind,provider:data.provider,status_code:data.status_code,link:data.link});
 }
 const failureLinks = new Set(['https://openrouter.ai/settings/credits','https://openrouter.ai/settings/keys',
-  'https://platform.openai.com/settings/organization/billing','https://console.anthropic.com/settings/billing','https://aistudio.google.com/']);
+  'https://platform.openai.com/settings/organization/billing','https://console.anthropic.com/settings/billing','https://aistudio.google.com/',
+  '#settings/ai']);
 export function failureText(parent, error) {
   parent.replaceChildren(node('span',error.message),icon('error'));
   if(error.link && failureLinks.has(error.link.url)) {
-    const a=node('a',error.link.label);a.href=error.link.url;a.target='_blank';a.rel='noopener noreferrer';parent.append(' ',a);
+    const a=node('a',error.link.label);
+    a.href=error.link.url;
+    if(!error.link.url.startsWith('#')){a.target='_blank';a.rel='noopener noreferrer';}
+    parent.append(' ',a);
   }
 }
 export function report(error) { failureText($('error'),error); $('error').hidden = false; }
@@ -174,7 +178,7 @@ export function icon(name){
 // a shorter trailing label (the question may name the subject explicitly).
 // Context stays in its container: a sibling section cannot hide an unrelated label.
 export function tidyComponents(root){
-  const title=e=>[...e.childNodes].filter(n=>n.nodeType===3||!n.matches?.('input,select,textarea,.ui-icon,.accordion-summary')).map(n=>n.textContent).join('').replace(/[\uFF1F?]$/u,'').trim();
+  const title=e=>[...e.childNodes].filter(n=>n.nodeType===3||!n.matches?.('input,select,textarea,.ui-icon,.accordion-summary,.required-badge')).map(n=>n.textContent).join('').replace(/[\uFF1F?]$/u,'').trim();
   function walk(parent,previous=''){
     for(const e of parent.children){
       if(e.hidden)continue;

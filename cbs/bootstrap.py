@@ -16,7 +16,7 @@ import yaml
 from cbs import clock
 from cbs.bootstrap_schema import (
     AdaptiveOutput, Answer, AugmentOutput, BootstrapInput, BootstrapJudgment, BootstrapSummary,
-    CharacterPackage, OpenChoice, ReaderOutput, ReaderReview,
+    CharacterPackage, OpenChoice, ReaderOutput, ReaderProfile, ReaderReview,
     Gates,
 )
 from cbs.character import load_character, effective_persona, write_persona
@@ -419,7 +419,7 @@ def validate_package(package, input_data, reader, questionnaire, creation_date):
     if {item.ref for item in package.expression.items} != {item.id for item in reader.items}:
         problems.append('expression.items must retain every Reader setting and its elaboration policy')
     decoded = decode_answers(input_data, questionnaire)
-    overridden_refs = answer_selected_text_refs(input_data, reader)
+    overridden_refs = overridden_text_refs(input_data, reader)
     now_refs = {item.ref for item in package.expression.current_life}
     required_now = {ref for ref, a in decoded.items() if ref.startswith('now:') and not a['open']}
     if not required_now <= now_refs or now_refs - {ref for ref in decoded if ref.startswith('now:')}:
@@ -483,7 +483,7 @@ def checked_reader(reader, text, questionnaire, decoded=None):
             domains.add(mention.domain)
     profile = reader.profile.model_copy(deep=True) if reader.profile else None
     if profile:
-        for owner, keys, prefix in ((profile, ['name'], 'profile'),
+        for owner, keys, prefix in ((profile, ['name', 'ai_prompt_definition'], 'profile'),
                                     (profile.world, list(type(profile.world).model_fields), 'profile.world')):
             for key in keys:
                 value = getattr(owner, key)
@@ -556,14 +556,32 @@ def unresolved_conflicts(input_data, reader, questionnaire, source_text=None):
             raise ValueError('食い違いの選択が現在の設定文・回答と一致しません。もう一度確認してください。')
         selected.add(key)
     return [c for c in reader.conflicts
-            if (c.question_ref, normalize_quote(c.quote), tuple(c.answer_keys)) not in selected]
+            if (c.question_ref, normalize_quote(c.quote), tuple(c.answer_keys)) not in selected
+            and not selected_being_quote(input_data, reader, c.quote)]
 
 
-def answer_selected_text_refs(input_data, reader):
+def selected_being_quote(input_data, reader, quote):
+    definition = reader.profile and reader.profile.ai_prompt_definition
+    return bool(input_data.being_mode and definition
+                and (quote_matches(definition.quote, quote) or quote_matches(quote, definition.quote)))
+
+
+def without_resolved_setting_conflicts(input_data, reader, ai_question):
+    return reader.model_copy(update={'setting_conflicts': [
+        c for c in reader.setting_conflicts if not (
+            selected_being_quote(input_data, reader, c.quote)
+            and (c.setting == 'world' or (c.setting == 'persona.ai_question'
+                 and input_data.being_mode == 'world_being' and ai_question != 'honest')))
+    ]})
+
+
+def overridden_text_refs(input_data, reader):
     # Only quotation correspondence; the LLM decides the replacement content.
-    return sorted({item.id for r in input_data.conflict_resolutions if r.choice == 'answer'
-                   for item in reader.items
-                   if quote_matches(r.conflict.quote, item.quote) or quote_matches(item.quote, r.conflict.quote)})
+    quotes = [r.conflict.quote for r in input_data.conflict_resolutions if r.choice == 'answer']
+    if input_data.being_mode == 'world_being' and reader.profile and reader.profile.ai_prompt_definition:
+        quotes.append(reader.profile.ai_prompt_definition.quote)
+    return sorted(item.id for item in reader.items
+                  if any(quote_matches(q, item.quote) or quote_matches(item.quote, q) for q in quotes))
 
 
 class ReaderCache:
@@ -725,13 +743,22 @@ class Bootstrapper:
                 ref = f'text:review:{next_id}'
                 used.add(ref)
                 additions.append(item.model_copy(update={'id': ref}))
+            profile = filtered.profile
+            if review.ai_prompt_definition is not None:
+                profile = (profile or ReaderProfile()).model_copy(
+                    update={'ai_prompt_definition': review.ai_prompt_definition})
             merged = filtered.model_copy(update={'items': [revisions.get(i.id,i) for i in filtered.items] + additions,
                 'mentions': review.mentions if review.mentions is not None else filtered.mentions,
-                'voice': review.voice, 'conflicts': review.conflicts,
+                'profile': profile, 'voice': review.voice, 'conflicts': review.conflicts,
                 'setting_conflicts': review.setting_conflicts})
             checked, problems = checked_reader(merged, quote_sources, self.questionnaire, decoded)
             problems = revision_problems + problems
             if not problems:
+                return checked
+            if attempt and problems == ['profile.ai_prompt_definition: quote must occur in original text']:
+                self.warnings.extend(problems)
+                if filtered.profile and filtered.profile.ai_prompt_definition:
+                    checked.profile.ai_prompt_definition = filtered.profile.ai_prompt_definition
                 return checked
         # A failed completeness check must not quietly create an incomplete partner.
         raise ValueError('Reader review failed after one fix: ' + ' / '.join(problems))
@@ -745,7 +772,8 @@ class Bootstrapper:
 
     def plan(self, input_data):
         try:
-            reader = self.read(input_data)
+            reader = without_resolved_setting_conflicts(
+                input_data, self.read(input_data), self.persona(input_data).ai_question)
             decoded = decode_answers(input_data, self.questionnaire)
             return {'reader': reader.model_dump(), 'coverage': coverage_map(input_data, reader, self.questionnaire),
                     'questions': gap_questions(input_data, reader, self.questionnaire),
@@ -777,7 +805,7 @@ class Bootstrapper:
             used = {ref.removeprefix('author:') for ref in prior if ref.startswith('author:AQ')}
             used |= {q.id for q in input_data.adaptive_questions}
             start = max([int(qid[2:]) for qid in used] or [0]) + 1
-            context = {'input': input_data.model_dump(mode='json', by_alias=True), 'reader': reader.model_dump(),
+            context = {'input': input_data.model_dump(mode='json', by_alias=True, exclude={'being_mode'}), 'reader': reader.model_dump(),
                        'decoded_answers': {**prior, **decode_answers(input_data, self.questionnaire)},
                        'questionnaire': self.questionnaire, 'catalog': domain_catalog(),
                        'allowed_life_refs': [f'life:{qid}' for qid in questions_by_group(self.questionnaire)['life']],
@@ -826,7 +854,8 @@ class Bootstrapper:
             now_questions = questions_by_group(self.questionnaire)['now']
             if any(contact_mismatch(value, now_questions[qid], input_data.world.contact) for qid, value in input_data.now.life.items()):
                 raise ValueError('今の暮らしの答えが「あなたとの接点」と合っていません。答え直してください。')
-            reader = self.read(input_data)
+            reader = without_resolved_setting_conflicts(
+                input_data, self.read(input_data), self.persona(input_data).ai_question)
             if (unresolved_conflicts(input_data, reader, self.questionnaire, self.source_context(input_data)['quote_sources'])
                     or input_data.import_batch_ids and reader.setting_conflicts):
                 self.on_stage('validation')
@@ -834,7 +863,7 @@ class Bootstrapper:
             creation_date = clock.now().date()
             context = {'mode': 'create', 'input': input_data.model_dump(mode='json', by_alias=True), 'reader': reader.model_dump(),
                        'review_base': review_base,
-                       'overridden_text_refs': answer_selected_text_refs(input_data, reader),
+                       'overridden_text_refs': overridden_text_refs(input_data, reader),
                        'catalog': domain_catalog(), 'decoded_answers': decode_answers(input_data, self.questionnaire),
                        'valid_evidence': evidence_catalog(input_data, reader, self.questionnaire),
                        'creation_date': creation_date.isoformat(),
@@ -869,7 +898,9 @@ class Bootstrapper:
                     break
             if problems or package is None:
                 raise ValueError('Bootstrap validation failed after one fix: ' + ' / '.join(problems))
-            summary = self.call('bootstrap_summary', {**context, 'package': package.model_dump(mode='json', by_alias=True)}, BootstrapSummary)
+            summary_input = {key: value for key, value in context['input'].items() if key != 'being_mode'}
+            summary = self.call('bootstrap_summary', {**context, 'input': summary_input,
+                                'package': package.model_dump(mode='json', by_alias=True)}, BootstrapSummary)
             summary.setting_conflicts = reader.setting_conflicts
             self.on_stage('validation')
             self.on_stage('saving')

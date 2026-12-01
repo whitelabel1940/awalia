@@ -126,7 +126,7 @@ def install_setup(app, pipeline, data_dir, current, atomic_write):
                     raise ValueError()
             except LLMError as error:
                 character = getattr(getattr(pipeline, 'active', None) or pipeline, 'character', None)
-                notice = failure_notice(error, character.model.display_name if character else 'パートナー')
+                notice = failure_notice(error, character.model.display_name if character else 'パートナー', config=cfg)
                 return JSONResponse({"detail": notice["message"], **notice}, status_code=422)
             except Exception:
                 raise HTTPException(422, f"{stage}の接続を確認できませんでした。モデル名・接続先・通信状態を確認してください。") from None

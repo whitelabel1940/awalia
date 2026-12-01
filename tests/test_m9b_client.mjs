@@ -115,7 +115,13 @@ globalThis.fetch=async(path,options={})=>{
   if(route.endsWith('/turns'))return json(turns);
   if(route==='/api/proactive/opening'){if(mode.startsWith('sp1_opening'))await openingGate;if(mode==='sp1_opening_error')throw new Error('late opening failure');const reply={speak:true,turn_id:2,assistant_text:'はじめまして、ユキです。',assistant_at:at,expression:'shy'};turns.push({...reply,id:2,created_at:at,status:'completed',kind:'proactive',user_text:''});return json(reply);}
   if(route.endsWith('/messages/stream'))return new Response(new ReadableStream({async start(controller){const encode=new TextEncoder();controller.enqueue(encode.encode('event: stage\ndata: {"stage":"thinking"}\n\nevent: delta\ndata: {"text":"途中の言葉"}\n\n'));await streamGate;controller.enqueue(encode.encode('event: retract\ndata: {}\n\nevent: delta\ndata: {"text":"整えた言葉"}\n\nevent: reply\ndata: {"turn_id":3,"assistant_text":"最終の返答","assistant_at":"2026-10-14T12:01:00+09:00","expression":"'+(mode==='late_expression'?'thinking':'smile')+'","expression_pending":'+(mode==='late_expression')+'}\n\n'));if(mode==='late_expression'){await expressionGate;controller.enqueue(encode.encode('event: expression\ndata: {"turn_id":3,"expression":"smile"}\n\n'));}if(mode==='late_expression')controller.enqueue(encode.encode('event: error\ndata: {"message":"old stream failure"}\n\n'));controller.close();}}),{headers:{'Content-Type':'text/event-stream'}});
-  if(route==='/api/note')return json({name:'ユキ',today_haru:mode==='m8c_note'?'少しほっとしている。':null,now_summary:null,books:mode==='m8b_note'?[{title:'銀河鉄道の夜',author:'宮沢賢治',read_count:2,chunk_count:7,finished_at:null}]:[],interests:mode==='note_interests'?[{topic:'読書',detail:'静かな本が好き'},{topic:'散歩',detail:'散歩'}]:[],activities:mode==='note'?[{title:'**読書**',summary:'# 発見\n- **静かな時間**\n1. *良い本*\n<img src=x onerror=alert(1)>',impression:'静かな本が気に入ったようだ。',date:'2026-10-14',sources:[{title:'書評'}]}]:[],past:[],has_undisclosed_past:true});
+  if(route==='/api/note'){
+    const timestamp={created_at:at,date:'2026-10-14',time:'12:00',expression:'neutral'};
+    const timeline=mode==='note'?[{...timestamp,id:'activity:1',source:'activity',kind:'read_book',text:'静かな本が気に入ったようだ。',
+      card:{title:'**読書**',summary:'# 発見\n- **静かな時間**\n1. *良い本*\n<img src=x onerror=alert(1)>',sources:[{title:'書評'}]}}]
+      :mode==='m8c_note'?[{...timestamp,id:'monologue:1',source:'gap',kind:null,text:'少しほっとしている。',card:null}]:[];
+    return json({name:'ユキ',now_summary:null,books:mode==='m8b_note'?[{title:'銀河鉄道の夜',author:'宮沢賢治',read_count:2,chunk_count:7,finished_at:null}]:[],interests:mode==='note_interests'?[{topic:'読書',detail:'静かな本が好き'},{topic:'散歩',detail:'散歩'}]:[],timeline,timeline_weeks:timeline.length?[{week_start:'2026-10-12',count:timeline.length,loaded:true}]:[],past:[],has_undisclosed_past:true});
+  }
   throw new Error(`Unexpected fake endpoint: ${route}`);
 };
 const tick=async()=>{for(let i=0;i<6;i++)await new Promise(resolve=>setImmediate(resolve));if(document.querySelector('#screen h2')?.textContent==='パートナーについて'){await document.querySelector('#screen .primary').onclick();for(let i=0;i<6;i++)await new Promise(resolve=>setImmediate(resolve));}};
@@ -151,10 +157,10 @@ if(mode==='m8c_inner'){
   input('サイトの URL','https://reader.example/new');await click('サイトを追加する');assert(document.body.textContent.includes('新しいサイト'));assert.equal([...document.querySelectorAll('button')].filter(b=>b.textContent==='もう一度確かめる').length,1);await click('もう一度確かめる');await click('外す');assert(calls.some(c=>c.method==='DELETE'));
 }else if(mode==='m8c_note'){
   location.hash='#note';await import('../cbs/web/static/user.js');await tick();
-  assert(document.body.textContent.includes('今日のユキ'));assert(document.body.textContent.includes('少しほっとしている。'));
+  assert.equal(document.getElementById('heading').textContent,'ユキの時間');assert(document.body.textContent.includes('少しほっとしている。'));
   assert(!document.body.textContent.includes('元気さ'));assert(!document.querySelector('meter'));
 }else if(mode==='m8b_note'){
-  location.hash='#note';await import('../cbs/web/static/user.js');await tick();
+  location.hash='#note/partner';await import('../cbs/web/static/user.js');await tick();
   assert(document.body.textContent.includes('読んでいる本'));
   assert(document.body.textContent.includes('銀河鉄道の夜 / 宮沢賢治'));
   assert(document.body.textContent.includes('2 / 7 区切り'));
@@ -235,9 +241,9 @@ if(mode==='m8c_inner'){
     }
     assert(!document.getElementById('send').disabled);
   }
-  location.hash='#note';window.dispatchEvent(new dom.window.HashChangeEvent('hashchange'));await tick();
+  location.hash=mode==='note'?'#note':'#note/partner';window.dispatchEvent(new dom.window.HashChangeEvent('hashchange'));await tick();
   if(mode==='note_interests'){const items=document.querySelector('.interest-list');assert.equal(items.children.length,2);assert.equal(items.querySelectorAll('h3').length,0);assert.equal(items.querySelectorAll('li>span').length,2);assert.equal(items.querySelectorAll('li>p.small').length,1);}
-  else if(mode==='note'){assert(document.body.textContent.includes('発見\n静かな時間\n良い本'));assert(document.body.textContent.includes('10月14日'));assert(document.body.textContent.includes('静かな本が気に入ったようだ。'));assert(document.body.textContent.includes('読んだもの: 書評'));assert(!document.body.textContent.includes('**'));assert(!document.querySelector('#screen img'));assert(document.body.textContent.includes('<img src=x onerror=alert(1)>'));}
+  else if(mode==='note'){assert(document.body.textContent.includes('発見\n静かな時間\n良い本'));assert(document.body.textContent.includes('10月14日'));assert(document.body.textContent.includes('静かな本が気に入ったようだ。'));assert(document.body.textContent.includes('読んだ本：書評'));assert(!document.body.textContent.includes('**'));assert(!document.querySelector('#screen img'));assert(document.body.textContent.includes('<img src=x onerror=alert(1)>'));}
   else assert(document.body.textContent.includes('まだ、白いページ'),document.body.textContent);
 }else if(mode==='look_editor'){
   const {newLook,mountLook,saveLook}=await import('../cbs/web/static/look-editor.js');

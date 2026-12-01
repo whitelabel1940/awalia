@@ -216,3 +216,27 @@ def test_deletion_forgets_derived_facts_observations_and_later_turns(pipeline):
     pipeline.wait_for_steward()
     calls = [c for c in pipeline.client.calls if c.get('schema', {}).get('title') == 'EpisodizerOutput']
     assert 'photo:' not in calls[-1]['messages'][-1]['content']
+
+
+def test_deletion_clears_retroactive_inner_state_and_monologue(pipeline):
+    from cbs import clock
+    from cbs.memory import enqueue_pending
+
+    store, cid = pipeline.store, pipeline.config.character.id
+    with clock.at('2026-11-22T23:37:00'):
+        sid = store.create_session(cid)['id']
+        result = pipeline.run(sid, '昼ごはんの写真', photos=[picture()])
+        pipeline.wait_for_steward()
+        store.sweep_conversations(force=True)
+
+    with clock.at('2026-11-23T08:13:00'):
+        enqueue_pending(pipeline)
+        pipeline.wait_for_steward()
+        state = store.list_inner_states(cid)[-1]
+        assert state['origin'] == 'retroactive'
+        ref = state['trigger_ref']
+        assert any(m['trigger_ref'] == ref for m in store.list_monologues(cid))
+
+        delete_photo(pipeline, result['photos'][0]['id'])
+        assert all(s['trigger_ref'] != ref for s in store.list_inner_states(cid))
+        assert all(m['trigger_ref'] != ref for m in store.list_monologues(cid))

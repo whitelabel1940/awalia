@@ -48,11 +48,14 @@ await next();await next();await next();assert(root.textContent.includes('OpenRou
 let login=[...root.querySelectorAll('button')].find(b=>b.textContent==='OpenRouter と連携する');assert(!login.closest('.wizard-actions'));
 await login.onclick();await tick();assert.equal(opened.at(-1),'http://127.0.0.1:9987/oauth/openrouter/start');assert.equal(calls.find(c=>c.route==='/api/external/open').headers['X-Awalia-Desktop'],'fake-desktop');
 assert(root.querySelector('.primary').disabled);assert(root.textContent.includes('連携を待っています'));
-assert(root.textContent.includes('購入済みのクレジットが必要です'));assert(root.textContent.includes('もう一度押せます'));
+assert(root.textContent.includes('OpenRouter のアカウントと少額クレジットを用意'));assert(root.textContent.includes('もう一度押せます'));
+assert(!root.textContent.includes('ブラウザで連携したら、この画面で次へ進めます。'));
+assert(root.querySelector('figure[data-diagram=oauth-steps] svg'));
 assert.equal(root.querySelector('a[href="https://openrouter.ai/settings/credits"]').target,'_blank');assert(!login.disabled);
 completed++;cfg.keys.openrouter='set';window.dispatchEvent(new window.Event('focus'));await tick();
 assert(root.textContent.includes('連携できました'));assert(login.disabled);assert.equal(login.nextElementSibling.getAttribute('role'),'status');assert(login.nextElementSibling.classList.contains('success'));assert(!root.querySelector('.primary').disabled);assert(!root.textContent.includes('会話を保存しない提供元'));
 await next();assert(root.textContent.includes('会話を保存しない提供元'));
+assert(root.querySelector('figure[data-diagram=ai-zdr] svg'));assert(root.textContent.includes('迷ったら、つながりやすい「限定しない」がおすすめです。'));
 // Dynamic target=_blank links use the same resident endpoint.
 const link=document.createElement('a');link.href='https://example.org/key';link.target='_blank';link.textContent='キー';root.append(link);
 link.dispatchEvent(new window.MouseEvent('click',{bubbles:true,cancelable:true}));await tick();assert.equal(opened.at(-1),'https://example.org/key');

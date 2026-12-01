@@ -53,6 +53,8 @@ def voice_call(pipeline, prompt, schema, context, texts, *, purpose, trace):
                      'user_text': '', 'recent_turns': [], 'current_datetime': clock.stamp(clock.iso()),
                      'private_facts_policy': store.private_context(cid),
                      'canon_facts': store.list_canon(cid), 'plans': store.list_plans(cid), 'secrets': secrets}
+    # Recent monologues guide the writer's phrasing.
+    check_context.pop('recent_monologues', None)
     system = (read_prompt(prompt) + '\n\n' + read_prompt(f'ai_question_{persona}')
               + character_prefix(character, actor=True, store=store))
     check_system = read_prompt('check') + '\n\n' + read_prompt('voice_check') + character_prefix(character, store=store)

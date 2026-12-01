@@ -7,6 +7,7 @@ from cbs.storage import pack_vector, unpack_vector, EmbeddingModelMismatch
 import json
 import math
 from array import array
+from collections import defaultdict
 import sys
 from time import perf_counter
 from typing import ClassVar, Literal
@@ -191,16 +192,33 @@ def retrieve(pipeline, text, recent):
     documents = [(prefix, memory) for prefix, memories in groups for memory in memories if memory.get('embedding')]
     scored = [(prefix, memory, similarity) for (prefix, memory), similarity in zip(
         documents, vector_scores(pipeline, vector, [m['embedding'] for _, m in documents]))]
-    # Archived originals come back only on a cue clearly stronger than this query's background similarity.
-    # Relative to the mean so it does not depend on one embedding model's absolute scale.
-    memory_scores = [s for prefix, _, s in scored if prefix != "interest"]
-    baseline = sum(memory_scores) / len(memory_scores) if memory_scores else 0.0
+    non_interest = [(prefix, memory, similarity) for prefix, memory, similarity in scored if prefix != "interest"]
+    total_score = sum(s for _, _, s in non_interest)
+    total_count = len(non_interest)
+    derived_by_episode = defaultdict(list)
+    for prefix, memory, similarity in non_interest:
+        if prefix == "memory":
+            derived_by_episode[memory["id"]].append(similarity)
+        elif prefix == "fact" and memory.get("source_episode") is not None:
+            derived_by_episode[memory["source_episode"]].append(similarity)
+        elif prefix == "digest":
+            for episode_id in set(memory.get("episode_ids") or ()):
+                derived_by_episode[episode_id].append(similarity)
+
+    def background_for(episode_id):
+        # Compare against other documents so an episode and its derivatives do not raise its own threshold.
+        excluded = derived_by_episode.get(episode_id, ())
+        remaining = total_count - len(excluded)
+        if remaining > 0:
+            return (total_score - sum(excluded)) / remaining
+        return total_score / total_count if total_count else 0.0
+
     margin = archived_margin(pipeline.config)
     candidates = []
     for prefix, memories in groups:
         ranked = []
         for _, memory, similarity in (item for item in scored if item[0] == prefix):
-            if memory.get("status") == "archived" and similarity < baseline + margin:
+            if memory.get("status") == "archived" and similarity < background_for(memory["id"]) + margin:
                 continue
             power = salience(memory) if prefix == "interest" else strength(memory)
             ranked.append({**memory, "ref": f"{prefix}:{memory['id']}",
@@ -216,9 +234,8 @@ def retrieve(pipeline, text, recent):
         # Manual corrections have no vector yet. Keep a bounded set immediately usable.
         if prefix == 'fact':
             candidates.extend({**timed_memory(m), 'ref': f"fact:{m['id']}"} for m in memories[-8:] if not m.get('embedding'))
-    # Facts are extracted from an exact source episode. A relevant fact can
-    # reconnect that original even when similar facts/digests inflated the
-    # archive gate's background mean. Private facts do not expand evidence.
+    # A relevant non-private fact can reconnect its exact source episode even
+    # when the original did not pass the archive gate.
     source_ids = [m.get('source_episode') for m in sorted((m for m in candidates if m['ref'].startswith('fact:') and not m.get('private')),
         key=lambda m:-m.get('similarity',0))[:2]]
     existing_refs = {m['ref'] for m in candidates}
@@ -434,18 +451,40 @@ def episodize(pipeline, job, *, followups=True):
 
 
 def finish_memory_followups(pipeline, job):
-    store = pipeline.store
+    store, cid = pipeline.store, pipeline.config.character.id
+    trigger_ref = f"memory_job:{job['id']}"
+    retroactive = False
     with store.connect() as db:
         trace = json.loads(db.execute('SELECT trace_json FROM memory_jobs WHERE id=?', (job['id'],)).fetchone()[0])
         if not trace.get('followups_pending'):
             return
+        span = db.execute('SELECT COALESCE(t.assistant_at,t.created_at,c.last_activity_at) AS ended_at '
+            'FROM conversations c LEFT JOIN turns t ON t.id=? WHERE c.id=?',
+            (job['last_turn'], job['conversation_id'])).fetchone()
+        ended_at = span['ended_at'] if span else None
+        if ended_at:
+            delay_limit = max(timedelta(hours=2), timedelta(minutes=store.memory_settings.gap_minutes * 3))
+            retroactive = clock.now() - clock.parse(ended_at) >= delay_limit or bool(db.execute("""
+                SELECT EXISTS (
+                    SELECT 1 FROM turns t JOIN sessions s ON s.id=t.session_id
+                    WHERE s.character_id=:cid AND t.conversation_id!=:conversation_id AND t.status='completed'
+                      AND julianday(COALESCE(t.assistant_at,t.created_at))>julianday(:ended_at)
+                ) OR EXISTS (
+                    SELECT 1 FROM inner_states
+                    WHERE character_id=:cid AND origin='llm' AND trigger_ref!=:trigger_ref
+                      AND julianday(created_at)>julianday(:ended_at)
+                )
+            """, {'cid': cid, 'conversation_id': job['conversation_id'], 'ended_at': ended_at,
+                  'trigger_ref': trigger_ref}).fetchone()[0])
         ids = [row[0] for row in db.execute('SELECT e.id FROM memory_episodes e WHERE e.job_id=? '
             "AND NOT EXISTS (SELECT 1 FROM episode_link_runs r WHERE r.source_episode=e.id AND r.status='completed')",
             (job['id'],))]
     output = EpisodizerOutput.model_validate(trace['response']['parsed'])
     from cbs.inner import update_inner
-    update_inner(pipeline, f"memory_job:{job['id']}", {'kind': 'conversation',
-        'conversation_id': job['conversation_id'], 'summary': output.model_dump(mode='json')})
+    event = {'kind': 'conversation', 'conversation_id': job['conversation_id'], 'summary': output.model_dump(mode='json')}
+    if ended_at:
+        event['ended_at'] = clock.stamp(ended_at)
+    update_inner(pipeline, trigger_ref, event, retroactive=retroactive)
     for episode_id in ids or []:
         link_episode(pipeline, episode_id)
     catch_up_diaries(pipeline, job)

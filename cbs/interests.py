@@ -2,6 +2,8 @@
 from cbs.storage import pack_vector, unpack_vector
 import json
 import math
+from datetime import date
+from itertools import pairwise
 
 from cbs import clock
 
@@ -32,6 +34,13 @@ CREATE TABLE IF NOT EXISTS now_summaries (
  source_change INTEGER NOT NULL DEFAULT 0
 );
 """
+
+
+def count_interest_waves(days, gap_days):
+    dates = [date.fromisoformat(day) for day in sorted(set(days))]
+    if not dates:
+        return 0
+    return 1 + sum((current - previous).days >= gap_days for previous, current in pairwise(dates))
 
 
 def salience(item, current=None):
@@ -89,13 +98,18 @@ class InterestStore:
             db.execute('DELETE FROM canon_facts WHERE id=?', (fact['id'],))
 
     def list_interests(self, character_id):
+        gap_days = getattr(self, 'interest_rules', {}).get('wave_gap_days', 5)
         with self.connect() as db:
             result = [dict(r) for r in db.execute('SELECT * FROM interests WHERE character_id=? ORDER BY id', (character_id,))]
             for item in result:
                 item['evidence'] = [dict(r) for r in db.execute('SELECT * FROM interest_evidence WHERE interest_id=? ORDER BY id', (item['id'],))]
-                # Progress toward "established" for the current revision: distinct days and span in days.
+                # Progress toward "established" for the current revision.
                 days = sorted({e['local_day'] for e in item['evidence'] if e['revision'] == item['revision']})
-                item['progress'] = {'days': len(days), 'span_days': (clock.parse(days[-1]) - clock.parse(days[0])).days if days else 0}
+                item['progress'] = {
+                    'days': len(days),
+                    'span_days': (date.fromisoformat(days[-1]) - date.fromisoformat(days[0])).days if days else 0,
+                    'waves': count_interest_waves(days, gap_days),
+                }
                 item['history'] = [{'operation': r['operation'], 'before': json.loads(r['before_json']) if r['before_json'] else None,
                                     'after': json.loads(r['after_json']), 'created_at': r['created_at']}
                                    for r in db.execute("SELECT * FROM interest_changes WHERE interest_id=? AND operation IN ('change', 'weaken', 'fade') ORDER BY id", (item['id'],))]
@@ -117,6 +131,7 @@ class InterestStore:
     def apply_interests(self, db, character_id, proposals, vectors, turns, episode_ids, conversation_id, warnings, activity_id=None):
         if proposals:
             self.check_embedding_model(db, writing=True)
+        rules = getattr(self, 'interest_rules', {'wave_gap_days': 5, 'min_waves': 3, 'min_span_days': 14})
         by_id = {t['id']: t for t in turns}
         changed = []
         for proposal, vector in zip(proposals, vectors):
@@ -158,16 +173,19 @@ class InterestStore:
             for turn in evidence:
                 db.execute('INSERT OR IGNORE INTO interest_evidence (interest_id, conversation_id, source_episode, source_turn, local_day, revision, source_activity) VALUES (?, ?, ?, ?, ?, ?, ?)',
                            (item_id, conversation_id, episode_ids[proposal.source_episode], turn.get('source_turn', turn['id']), clock.local_date(turn.get('assistant_at') or turn['created_at']).isoformat(), revision, activity_id))
-            days = db.execute('SELECT COUNT(DISTINCT local_day) FROM interest_evidence WHERE interest_id=? AND revision=?', (item_id, revision)).fetchone()[0]
+            local_days = [row[0] for row in db.execute(
+                'SELECT DISTINCT local_day FROM interest_evidence WHERE interest_id=? AND revision=? ORDER BY local_day',
+                (item_id, revision))]
             conversations = db.execute('SELECT COUNT(DISTINCT COALESCE(conversation_id, -source_activity)) FROM interest_evidence WHERE interest_id=? AND revision=?', (item_id, revision)).fetchone()[0]
             count = db.execute('SELECT COUNT(*) FROM (SELECT DISTINCT COALESCE(conversation_id, -source_activity), local_day FROM interest_evidence WHERE interest_id=?)', (item_id,)).fetchone()[0]
-            first_day, last_day = db.execute('SELECT MIN(local_day), MAX(local_day) FROM interest_evidence WHERE interest_id=? AND revision=?',
-                                             (item_id, revision)).fetchone()
-            span = (clock.parse(last_day) - clock.parse(first_day)).days if first_day and last_day else 0
-            rules = getattr(self, 'interest_rules', {'min_days': 3, 'min_span_days': 7})
-            # Established = mentioned on enough distinct days, spread over enough time (config [memory]).
-            status = 'established' if (old and old['origin'] == 'author') or (
-                days >= rules['min_days'] and conversations >= 2 and span >= rules['min_span_days']) else 'tentative'
+            span = (date.fromisoformat(local_days[-1]) - date.fromisoformat(local_days[0])).days if local_days else 0
+            if 'min_waves' in rules or 'wave_gap_days' in rules:
+                waves = count_interest_waves(local_days, rules.get('wave_gap_days', 5))
+                meets_rule = waves >= rules.get('min_waves', 3) or (waves >= 2 and span >= rules.get('min_span_days', 14))
+            else:
+                # Compatibility for callers that pass the prior rule dictionary directly.
+                meets_rule = len(local_days) >= rules['min_days'] and span >= rules.get('min_span_days', 7)
+            status = 'established' if (old and old['origin'] == 'author') or (conversations >= 2 and meets_rule) else 'tentative'
             if proposal.operation == 'weaken':
                 status = 'fading'
             first_seen = min(t.get('assistant_at') or t['created_at'] for t in evidence)
@@ -183,6 +201,6 @@ class InterestStore:
             for row in db.execute('SELECT * FROM interests WHERE character_id=?', (character_id,)).fetchall():
                 item = dict(row)
                 db.execute('UPDATE interests SET salience=? WHERE id=?', (salience(item), item['id']))
-                if item['origin'] == 'conversation' and item['status'] != 'fading' and (clock.now() - clock.parse(item['last_seen'])).total_seconds() >= days * 86400:
+                if item['origin'] != 'author' and item['status'] != 'fading' and (clock.now() - clock.parse(item['last_seen'])).total_seconds() >= days * 86400:
                     db.execute("UPDATE interests SET status='fading' WHERE id=?", (item['id'],))
                     self._interest_change(db, item['id'], 'fade', item)

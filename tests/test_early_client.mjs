@@ -31,8 +31,9 @@ assert(!document.getElementById('send').disabled);assert.equal(document.querySel
 event('self_forming',{turn_id:7});event('self_forming',{turn_id:7});await tick();
 assert.equal(document.querySelectorAll('.forming-notice').length,1);
 assert(document.querySelector('[data-turn-id="7"] .forming-notice').textContent.includes('のことを、またひとつ知りました。'));
-assert.equal(document.querySelector('.forming-notice a').getAttribute('href'),'#note');
-await view('#note');
+const noteLink=document.querySelector('.forming-notice a');
+assert.equal(noteLink.getAttribute('href'),'#note/partner');
+await view(noteLink.hash);
 assert(document.body.textContent.includes('あなたが知ったテスト係のこと'));
 assert(document.body.textContent.includes('「一人で考える」と言っていた'));
 assert(document.body.textContent.includes('2026-10-20 の会話で'));

@@ -11,6 +11,7 @@ from cbs.config import MemoryConfig, PipelineConfig, load_config
 from cbs.llm import FakeLLMClient
 from cbs.memory import MonthlyDigest, daily_maintenance, digest_candidates, link_episode, retrieve
 from cbs.pipeline import PreJudge, TurnPipeline, assemble_packet
+from cbs.storage import pack_vector
 from cbs.web import create_app
 
 EMPTY = {"claims": [], "ledger_updates": [], "new_canon": []}
@@ -183,6 +184,44 @@ def test_archived_threshold_digest_packet_and_actual_recall(pipeline):
         with TestClient(create_app(pipeline)) as web:
             data = web.get("/api/memory").json()
             assert data["digests"] and data["episodes"][0]["status"] == "archived" and "links" in data
+
+
+@pytest.mark.parametrize(
+    "query, scores, shared_digest, with_fact, recalls_old",
+    [
+        pytest.param("花火大会のポスターを見た", (0.62, 0.52, 0.58), False, False, True, id="no-fact"),
+        pytest.param("今朝のニュースを見た", (0.48, 0.49, 0.47), False, False, False, id="unrelated"),
+        pytest.param("花火大会のポスターを見た", (0.62, 0.52, 0.58), True, False, True, id="shared-digest"),
+        pytest.param("花火大会のポスターを見た", (0.62, 0.52, 0.58), False, True, True, id="derived-fact"),
+    ],
+)
+def test_archived_gate_excludes_episode_and_derivatives(pipeline, query, scores, shared_digest, with_fact, recalls_old):
+    def vector(similarity):
+        return [similarity, (1 - similarity ** 2) ** 0.5]
+
+    old_score, other_score, digest_score = scores
+    old = episode(pipeline.store, vector=vector(old_score))
+    other = episode(pipeline.store, "2026-06-10 21:00", vector=vector(other_score))
+    with clock.at("2026-09-15 21:00"):
+        pipeline.store.save_monthly_digest(
+            "fixture", "2026-06", MonthlyDigest(summary="六月の会話", details="線香花火の思い出"),
+            vector(digest_score), [old, other] if shared_digest else [old],
+        )
+        if with_fact:
+            with pipeline.store.connect() as db:
+                db.execute(
+                    "INSERT INTO user_facts (character_id, content, learned_at, last_confirmed_at, "
+                    "source_episode, importance, pinned, embedding) VALUES ('fixture', ?, ?, ?, ?, .5, 0, ?)",
+                    ("祖母の家で線香花火をした", clock.iso(), clock.iso(), old, pack_vector(vector(0.70))),
+                )
+        pipeline.config.memory.archived_margin = 0.08
+        pipeline.client.embedding_responses = [[[1.0, 0.0]]]
+        candidates = retrieve(pipeline, query, [])
+
+    archived = [candidate for candidate in candidates if candidate.get("status") == "archived"]
+    assert [candidate["ref"] for candidate in archived] == ([f"memory:{old}"] if recalls_old else [])
+    if recalls_old:
+        assert "retrieval_reason" not in archived[0]
 
 
 class BlockingCheck(FakeLLMClient):

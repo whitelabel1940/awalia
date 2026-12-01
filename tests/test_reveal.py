@@ -121,7 +121,7 @@ def test_generated_truth_survives_actor_failure(pipeline):
     pipeline.client = FakeLLMClient(json_responses=[REQUEST, problems(EMPTY)], extract_responses=[extraction(EMPTY)])
     pipeline.run(session["id"], "もう一度")
     pipeline.wait_for_steward()
-    assert len([c for c in pipeline.client.calls if c.get("schema", {}).get("title") != "Expression"]) == 4
+    assert len([c for c in pipeline.client.calls if c.get("schema", {}).get("title") != "Expression"]) == 5
 
 
 def test_post_check_overshoot_rewrites_and_only_final_disclosure_saved(pipeline):

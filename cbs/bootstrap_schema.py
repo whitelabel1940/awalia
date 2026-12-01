@@ -123,6 +123,7 @@ class BootstrapInput(Strict):
     world: WorldInput = Field(default_factory=WorldInput)
     # Missing on legacy inputs: use the existing partner's value, or immersive for a new one.
     persona: BootstrapPersona | None = None
+    being_mode: Literal['world_being', 'ai'] | None = None
     text: str | None = None
     import_batch_ids: list[str] = Field(default_factory=list, max_length=12)
     now: NowInput = Field(default_factory=NowInput)
@@ -179,6 +180,7 @@ class ReaderWorld(Strict):
 class ReaderProfile(Strict):
     name: QuotedValue | None = None
     world: ReaderWorld = Field(default_factory=ReaderWorld)
+    ai_prompt_definition: QuotedValue | None = None
 
 
 class ReaderVoice(Strict):
@@ -217,6 +219,7 @@ class ReaderReview(Strict):
     mentions: list[Mention] | None = None
     conflicts: list[ReaderConflict] = Field(default_factory=list)
     setting_conflicts: list[SettingConflict] = Field(default_factory=list)
+    ai_prompt_definition: QuotedValue | None = None
 
 
 class SeedSignature(Strict):

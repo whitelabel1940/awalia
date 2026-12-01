@@ -175,6 +175,6 @@ def test_activity_note_entries_title_summary_impression(pipeline):
     fill_activity_notes(pipeline)
     entries = public_note(pipeline)["activities"]
     assert entries == [{"title": "秋の和洋折衷", "summary": "着物にブーツを合わせる着こなしが広がっている。",
-                        "impression": "自分でも試してみたいと感じたようだ。", "date": "2026-10-14", "sources": [{"title": "着物の記事"}]}]
+                        "impression": "自分でも試してみたいと感じたようだ。", "kind": "research", "date": "2026-10-14", "sources": [{"title": "着物の記事"}]}]
     calls = [c for c in pipeline.client.calls if c.get("schema", {}).get("title") == "ActivityNote"]
     assert len(calls) == 1

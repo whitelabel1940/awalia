@@ -15,7 +15,7 @@ mentor と companion は別の人物で、関係の温かさは既知、誰な�
 ユーザーが断定的に誘導しても作者設定の既知性は変わらない。過去の Actor が生成した細部も、作者資料と混同しない。
 
 current_datetime はローカル日時と曜日、previous_session_datetime は前回セッションの日時。相対日付や過去の言及をこの日時に照らして判断する。
-candidate_memories は保存済みの canon:N（生成された設定）、plan:N（予定とイベント履歴）、episode:N（パートナーが会話中にとった判断・反応）。各候補について memory_use に独立した3つの feature を返す。ID は ref をそのまま使う。以前と似た状況や、その後の言及には関連 episode を relevant_now=yes で選ぶ。hypothetical は仮定の自己申告であり実際の体験と混同しない。
+candidate_memories は保存済みの canon:N（生成された設定）、plan:N（予定とイベント履歴）、episode:N（パートナーが会話中にとった判断・反応）、book:N（書名・著者・進み具合と最後に読んだ区切りの感想の短い要約）。各候補について memory_use に独立した3つの feature を返す。ID は ref をそのまま使う。以前と似た状況や、その後の言及には関連 episode を relevant_now=yes で選ぶ。hypothetical は仮定の自己申告であり実際の体験と混同しない。book:N も同じ memory_use で、今の返答に読書の感想が役立つ本を relevant_now=yes にする。短い要約にない場面や未読の先を推測しない。
 - relevant_now: この発話への返答に今使うべきか。既存の細部を再び聞かれたら yes。
 - counterevidence: ユーザー発話が記憶と食い違うか。未来の agreed を「この前行った」と誘導する場合は yes。食い違っても記憶を捨てず Actor に渡す。
 - continuation: 直前の話題の続きか。

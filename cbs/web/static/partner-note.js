@@ -1,5 +1,15 @@
 import {node} from './ui.js';
 
+export function focusNoteScene(id){
+  const target=document.getElementById(`note-scene-${id}`);
+  if(!target)return false;
+  const detail=target.closest('.scene-details');
+  if(detail)detail.open=true;
+  target.focus({preventScroll:true});
+  target.scrollIntoView?.({block:'center'});
+  return true;
+}
+
 export function partnerNote(parent,note){
   const groups=note.self_forming||[],traits=note.self_traits||[];
   if(!groups.length&&!traits.length)return;
@@ -28,7 +38,7 @@ export function partnerNote(parent,note){
       const links=node('ul',undefined,'small muted trait-sources');
       for(const scene of trait.scenes){
         const li=node('li'),a=node('a',`${scene.label}：${scene.text}`);a.href=`#note/scene-${scene.id}`;
-        a.onclick=e=>{e.preventDefault();const target=document.getElementById(`note-scene-${scene.id}`);const detail=target?.closest('.scene-details');if(detail)detail.open=true;target?.focus({preventScroll:true});target?.scrollIntoView?.({block:'center'});};
+        a.onclick=e=>{e.preventDefault();if(focusNoteScene(scene.id)&&location.hash!==a.hash)window.history.pushState(null,'',a.hash);};
         li.append(a);links.append(li);
       }
       entry.append(links);section.append(entry);

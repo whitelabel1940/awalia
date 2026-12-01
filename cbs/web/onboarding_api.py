@@ -10,7 +10,7 @@ from cbs.web.settings_api import SETTINGS_LOCK, toml_text
 TITLES = dict(zip(
     'consent ai partner world now scenes depth life more review look voice voice_input export done'.split(),
     ['はじめに', 'AI について', 'パートナーについて', '世界と名前', '今のこと', '場面の質問',
-     '深いところ', 'これまでの人生', 'もう少しだけ', '迎える前に', '見た目', '声', '声で入力', '書き出し', '準備ができました']))
+     '深いところ', 'これまでの人生', 'もう少しだけ', '迎える前に', '見た目', '声', '声で入力', 'バックアップ', '準備ができました']))
 
 
 # Author copy that belongs to a part of a screen rather than to a step of the flow.

@@ -103,7 +103,7 @@ export async function onboardingFinishing(parent,{name,secondPartner=false,onBac
     }},
     voicePage('method','声の作り方',()=>voice.method()==='clone'?'voice-reference':'voice-description'),
     voicePage('description','声の説明',()=> 'voice-confirm'),
-    voicePage('reference','参照音声',()=> 'voice-confirm'),
+    voicePage('reference','見本の声（参照音声）',()=> 'voice-confirm'),
     voicePage('url','外部の音声サーバー URL',()=> 'voice-model'),
     voicePage('model','モデル名',()=> 'voice-name'),
     voicePage('name','声の名前',()=> 'voice-style'),
@@ -118,7 +118,7 @@ export async function onboardingFinishing(parent,{name,secondPartner=false,onBac
     {id:'input-download',chapter:'声で入力',pending:true,next:()=> 'input-device',render:p=>p.append(node('h2','声で入力に必要なものを取得する')),enter:async({body,go,active,setReady})=>{
       let initial=true;const download=embeddingDownload(body,()=>sttModel,{endpoint:'/api/stt',title:'声で入力の準備',label:'声で入力のモデル',parameters:()=>({device:cfg.stt.device||'auto'}),onboarding:true,onReady:async()=>{setReady(true);if(initial&&active())await go('input-device',{remember:false});}});await download.refresh();initial=false;
     }},
-    {id:'input-device',chapter:'声で入力',render:p=>select(p,'装置',{auto:'自動（おすすめ）',gpu:'GPU',cpu:'CPU'},cfg.stt.device||'auto',v=>cfg.stt.device=v),next:()=> 'input-options'},
+    {id:'input-device',chapter:'声で入力',render:p=>{p.append(node('h2','文字起こしに使う処理装置'),node('p','分からなければ「自動（おすすめ）」のままで大丈夫です。'));select(p,'文字起こしに使う処理装置',{auto:'自動（おすすめ）',gpu:'GPU',cpu:'CPU'},cfg.stt.device||'auto',v=>cfg.stt.device=v);},next:()=> 'input-options'},
     {id:'input-options',chapter:'声で入力',render:p=>{p.append(node('h2','声で入力の設定'));sttSettingsFields(p,cfg,{onboarding:true});},next:()=> 'input-confirm'},
     {id:'input-confirm',chapter:'声で入力',render:p=>{p.append(node('h2','声で入力の確認'),node('p',`${sttModel.startsWith('local/')?'ローカルモデル（Haas-ja）':'AI のサービス'} / ${cfg.stt.auto_send?'自動で送る':'確かめてから送る'} / 上限 ${cfg.stt.max_seconds} 秒 / 無音 ${cfg.stt.silence_seconds} 秒`));},next:async()=>{
       await saveInput();return 'export';

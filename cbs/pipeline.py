@@ -114,6 +114,10 @@ class Check(JudgeField):
     problems: list[Problem]
 
 
+class RevealCheck(JudgeField):
+    problems: list[Problem] = Field(default_factory=list)
+
+
 class Extract(JudgeField):
     research_questions: list[ResearchQuestion] = Field(default_factory=list, max_length=2)
     # Typed so the strict JSON schema the providers require stays valid.
@@ -132,9 +136,11 @@ class Extract(JudgeField):
 def assemble_packet(character, judge: PreJudge, *, current_datetime=None, previous_session_datetime=None,
                     candidate_memories=(), active_plans=(), model=None, episodes=(), reveal_states=None,
                     current_utterance=None, episode_links=(), memory_episodes=(), pending_correction=(),
-                    interests=(), now_summary=None, activities=(), feeling=None):
+                    interests=(), now_summary=None, activities=(), life_events=(), feeling=None, packet_config=None):
     """Select by Judge IDs/status, never infer meaning from utterance text."""
     model = model or character.model.model_copy(deep=True)
+    from cbs.config import PacketConfig
+    packet_config = packet_config or PacketConfig()
     from cbs.steward import episode_counts
     from cbs.reveal import reveal_packet
     relevant = set(judge.signatures_relevant)
@@ -205,7 +211,8 @@ def assemble_packet(character, judge: PreJudge, *, current_datetime=None, previo
             domain_data.pop("soft_prior", None)
             domain_data.pop("soft_prior_evidence", None)
         touched.append({**domain_data, "strength": hit.strength,
-                        "learned": getattr(domain, "learned", []),
+                        "learned": list(reversed(domain_data.get("learned", [])))[:packet_config.learned_per_domain],
+                        "learned_total": len(domain_data.get("learned", [])),
                         "episode_counts": episode_counts(episodes, domain.id),
                         "related_signatures": [signatures[s] for s in domain.related_signatures if s in signatures],
                         "judge_relevant_signatures": [signatures[s.id] for s in model.signatures if s.id in relevant],
@@ -241,7 +248,8 @@ def assemble_packet(character, judge: PreJudge, *, current_datetime=None, previo
         "pending_correction": natural_corrections(pending_correction),
         "interests": list(selected_interests.values()), "now_summary": now_summary,
         "threads": list(selected_threads.values())[:3],
-        "activities": [timed_memory(a, current) for a in list(activities)[:3]],
+        "activities": [timed_memory(a, current) for a in activities if a.get('kind') not in ('daily_life', 'self_reflection')][:3],
+        "life_events": [timed_memory(a, current) for a in list(life_events)[:3]],
         "user_facts": [memories[u.ref] for u in judge.memory_use if u.ref in memories and u.relevant_now == "yes" and u.ref.startswith("fact:")],
         "user_understandings": list({u.ref: memories[u.ref] for u in judge.memory_use if u.ref in memories and u.relevant_now == 'yes' and u.ref.startswith('understanding:')}.values()),
         "unfinished_ledger": [timed_memory(p, current) for p in active_plans],
@@ -256,7 +264,7 @@ def assemble_packet(character, judge: PreJudge, *, current_datetime=None, previo
 # Our own internal identifiers. If the Actor writes any of them, it is leaking its working notes (hard rule, not semantics).
 INTERNAL_MARKERS = re.compile(r"allowed_level|disclosed_level|pending_correction|major_unknowns|life_ref|Packet|"
                               r"secret_[a-z]|transition_\d|rel_(mentor|companion)|event_world_expansion|"
-                              r"(?<![A-Za-z0-9_])(?:CBS|R)\d{2}(?!\d)|(?<![A-Za-z0-9_])sig_[a-z]|(?<![A-Za-z0-9_])(understanding|memory|fact|interest|canon|plan|episode|digest|thread|activity):\d")
+                              r"(?<![A-Za-z0-9_])(?:CBS|R)\d{2}(?!\d)|(?<![A-Za-z0-9_])sig_[a-z]|(?<![A-Za-z0-9_])(understanding|memory|fact|interest|canon|plan|episode|digest|thread|activity|book):\d")
 
 # History lines carry "[time] text" labels for the Actor; some models copy the label into the reply.
 TIME_LABEL = re.compile(r"^\s*\[\d{4}/\d{1,2}/\d{1,2}[^\]\n]{0,60}\]\s*")
@@ -295,13 +303,28 @@ def quoted_problems(problems, user_text, reply):
     return [p for p in problems if not (norm(p.text) and norm(p.text) in said and norm(p.text) not in answered)]
 
 
+def reveal_check_context(user_text, recent, secrets, model, packet):
+    fields = ('secret_id', 'life_ref', 'about', 'constraints', 'status', 'allowed_level', 'disclosed_level', 'truth')
+    refs = {secret['life_ref'] for secret in secrets}
+    life = {item['id']: item for item in model.life_history.elements() if item['id'] in refs}
+    life.update({item['id']: item for item in packet['life_history']})
+    return {'user_text': user_text,
+            'recent_turns': [{key: (turn.get(key) or '')[-500:] for key in ('user_text', 'assistant_text')}
+                             for turn in recent[-3:]],
+            'secrets': [{key: secret[key] for key in fields} for secret in secrets],
+            'life_history': list(life.values())}
+
+
 class TurnPipeline:
     def __init__(self, config, character, store, client):
         self.config, self.character, self.store, self.client = config, character, store, client
         from cbs.costs import bind
         bind(client, store, config)
-        self.store.interest_rules = {"min_days": config.memory.interest_established_min_days,
-                                     "min_span_days": config.memory.interest_established_min_span_days}
+        self.store.interest_rules = {
+            "wave_gap_days": config.memory.interest_established_wave_gap_days,
+            "min_waves": config.memory.interest_established_min_waves,
+            "min_span_days": config.memory.interest_established_min_span_days,
+        }
         self._lock = Lock()
         self._opening_lock = Lock()
         self._opening_cancel = None
@@ -546,6 +569,9 @@ class TurnPipeline:
         # A thread just told stays visible for the rest of the conversation ("why that?").
         candidate_memories += self.store.threads_told_in_conversation(self.config.character.id, conversation_id)
         candidate_memories += retrieved
+        from cbs.reading import book_candidates, reading_progress
+        books = self.store.list_books(self.config.character.id)
+        candidate_memories += book_candidates(books)
         if proactive_decision is not None and proactive_decision.fact_ref:
             # A validated direct choice must survive retrieval's bounded fact pool.
             candidate_memories += [{'ref': f"fact:{f['id']}", **f}
@@ -664,7 +690,9 @@ class TurnPipeline:
                                      active_plans=active_plans, model=model, episodes=episodes, reveal_states=states,
                                      episode_links=links, memory_episodes=memory_episodes,
                                      pending_correction=corrections, interests=interests, now_summary=now_summary,
-                                     activities=self.store.conversation_activities(self.config.character.id))
+                                     activities=self.store.conversation_activities(self.config.character.id),
+                                     life_events=self.store.life_events(self.config.character.id),
+                                     packet_config=self.config.packet)
             from cbs.look import look_meta, author_look
             from cbs.note import latest_diary
             if photos:
@@ -674,7 +702,7 @@ class TurnPipeline:
             packet['partner_requests'] = request_state
             packet['shared_diary'] = latest_diary(self.store, self.config.character.id)
             packet['private_facts_policy'] = context['private_facts_policy']
-            packet['reading_progress'] = self.store.list_books(self.config.character.id)
+            packet['reading_progress'] = reading_progress(books, judge)
             packet['feeling'] = self.store.current_feeling(self.config.character.id)
             packet['shown_face'] = shown_face
             packet['world_facts'] = self.store.list_world_facts(self.config.character.id)
@@ -684,7 +712,7 @@ class TurnPipeline:
                 packet['judgment_degraded'] = True
                 for key in ('secrets', 'touched_domains', 'life_history', 'episodes', 'canon_facts',
                             'counterevidence_memories', 'memory_episodes', 'monthly_digests',
-                            'user_facts', 'user_understandings', 'threads', 'interests', 'activities',
+                            'user_facts', 'user_understandings', 'threads', 'interests', 'activities', 'life_events',
                             'unfinished_ledger', 'reading_progress', 'world_facts',
                             'private_facts_policy', 'pending_correction'):
                     packet[key] = []
@@ -711,7 +739,8 @@ class TurnPipeline:
                 raise LLMError("Actor が空の返答を返しました。")
             reply = strip_time_label(self.client.sanitize_text(response.text))
             assistant_at = clock.iso()
-            post_context = {"user_text": user_text, "recent_turns": recent, "packet": packet,
+            post_context = {"user_text": user_text, "recent_turns": recent,
+                            "packet": {k: v for k, v in packet.items() if k != 'private_facts_policy'},
                             "current_datetime": current_datetime,
                             "current_utterance": current_utterance, "assistant_time": clock.stamp(assistant_at),
                             "ai_question": ai_question,
@@ -719,6 +748,12 @@ class TurnPipeline:
                             "canon_facts": [], "plans": [],
                             "secrets": [s for s in states['secrets'] if degraded or s['secret_id'] in
                                         {s['secret_id'] for s in packet['secrets']}]}
+            asks_about_past = judge.past_reference.asks_about_past
+            reveal_context = None
+            if self.character.reveal.secrets and (asks_about_past or any(
+                    s.get('allowed_level', 0) < 3 for s in post_context['secrets'])):
+                secrets = states['secrets'] if asks_about_past or degraded else post_context['secrets']
+                reveal_context = reveal_check_context(user_text, recent, secrets, model, packet)
             # Public text must pass Check, including legacy async configurations.
             if event_sink:
                 event_sink("stage", {"stage": "checking"})
@@ -728,7 +763,7 @@ class TurnPipeline:
             original_face = None
             draft = reply
             step, step_started = 'Check', perf_counter()
-            reply, check = self._checked_reply(trace, post_context, reply, system, messages)
+            reply, check = self._checked_reply(trace, post_context, reply, system, messages, reveal_context=reveal_context)
             if reply != draft:
                 assistant_at = clock.iso()
                 post_context['assistant_time'] = clock.stamp(assistant_at)
@@ -769,7 +804,8 @@ class TurnPipeline:
             details = error.metadata() if isinstance(error, LLMError) else {}
             raise LLMError("返事を用意できませんでした。もう一度送ってください。",
                            kind=details.get("error_kind", "unknown"), provider=details.get("provider"),
-                           status_code=details.get("status_code")) from None
+                           status_code=details.get("status_code"),
+                           model=details.get("error_model") if details.get("error_kind") == "model" else None) from None
         if proactive_cancel is not None and proactive_cancel.is_set():
             return None
         updates = None
@@ -897,14 +933,31 @@ class TurnPipeline:
         """Schedule optional indexing without occupying the DB/Extract worker."""
         self._embedding_warmer.request(refresh=True)
 
-    def _checked_reply(self, trace, context, reply, system, messages):
+    def _checked_reply(self, trace, context, reply, system, messages, *, reveal_context=None):
         """Bounded recovery; no candidate is published without a successful Check."""
         if 'partner_requests' not in context['packet']:
             context['packet']['partner_requests'] = self.store.current_requests(self.character)
-        check = self._judge_reply(trace, 'Check', context, reply, Check)
+
+        def check_reply(step, text):
+            if reveal_context is None:
+                return self._judge_reply(trace, step, context, text, Check)
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                main = pool.submit(copy_context().run, self._judge_reply, trace, step, context, text, Check)
+                reveal = pool.submit(copy_context().run, self._reveal_check_reply, trace, f'{step}-Reveal', reveal_context, text)
+                checked, revealed = main.result(), reveal.result()
+            if checked is None or revealed is None:
+                return None
+            problems = {}
+            for problem in checked.problems + revealed.problems:
+                problems.setdefault((problem.text, problem.verdict), problem)
+            return Check(problems=list(problems.values()))
+
+        check = check_reply('Check', reply)
         if reply.strip() and check is not None and not check.problems:
             return reply, check
         safety = trace['Safety'] = {'path': [], 'rewrite_count': 0}
+        check_secrets = context['secrets'] + (reveal_context['secrets'] if reveal_context is not None else [])
+        has_truth = any(s.get('truth') for s in check_secrets)
 
         def accept(text, result, name):
             ok = bool(text.strip()) and result is not None and not result.problems
@@ -914,11 +967,12 @@ class TurnPipeline:
             return ok
 
         def actor(name, instruction, findings):
-            # Check may contain undisclosed truth. Never forward its reasons or
-            # quotes when any secret has a truth; only a generic L0-safe rule.
-            corrections = ([{'verdict': p.verdict, 'reason': read_prompt('rewrite_reveal')} for p in findings]
-                           if any(s.get('truth') for s in context['secrets']) else
-                           [p.model_dump(mode='json') for p in findings])
+            # Either check can quote undisclosed truth in its findings.
+            if has_truth and findings:
+                rule = read_prompt('rewrite_reveal')
+                corrections = [{'verdict': p.verdict, 'reason': rule} for p in findings]
+            else:
+                corrections = [p.model_dump(mode='json') for p in findings]
             current = messages + [{'role': 'assistant', 'content': reply},
                 {'role': 'user', 'content': instruction + '\n\n' + json.dumps(corrections, ensure_ascii=False)}]
             trace[name] = {'pre_rewrite_text': reply, 'request': {'model': self.config.models.actor,
@@ -948,7 +1002,7 @@ class TurnPipeline:
             safety['path'].append({'step': name, 'generated': candidate is not None})
             if candidate is not None:
                 reply = candidate
-                check = self._judge_reply(trace, check_name, context, reply, Check)
+                check = check_reply(check_name, reply)
                 if accept(reply, check, check_name):
                     return reply, check
                 findings.extend(check.problems if check is not None else [])
@@ -964,7 +1018,7 @@ class TurnPipeline:
                 trimmed = trimmed.strip()
                 trace['Remove-Quoted'] = {'removed': removed, 'text': trimmed}
                 if removed and trimmed:
-                    result = self._judge_reply(trace, 'Check-Trimmed', context, trimmed, Check)
+                    result = check_reply('Check-Trimmed', trimmed)
                     if accept(trimmed, result, 'Check-Trimmed'):
                         return trimmed, result
                     findings.extend(result.problems if result is not None else [])
@@ -972,18 +1026,56 @@ class TurnPipeline:
                     safety['path'].append({'step': 'Check-Trimmed', 'accepted': False, 'skipped': 'empty or no exact quote'})
         candidate = actor('Deflection', read_prompt('deflection'), [])
         if candidate is not None:
-            result = self._judge_reply(trace, 'Check-Deflection', context, candidate, Check)
+            result = check_reply('Check-Deflection', candidate)
             if accept(candidate, result, 'Check-Deflection'):
                 return candidate, result
         safety['blocked'] = True
         # Persist a failed turn with no assistant text. Never expose any draft.
         recovery_steps = {'Check', 'Check-2', 'Check-3', 'Check-Trimmed', 'Check-Deflection',
                           'Rewrite', 'Rewrite-2', 'Deflection'}
+        recovery_steps |= {f'{name}-Reveal' for name in recovery_steps if name.startswith('Check')}
         failed = next((item for name, item in reversed(list(trace.items()))
                        if name in recovery_steps and item.get('error_kind') is not None), {})
         raise LLMError('返答の確認を完了できませんでした。もう一度送ってください。',
                        kind=failed.get('error_kind', 'unknown'), provider=failed.get('provider'),
-                       status_code=failed.get('status_code'))
+                       status_code=failed.get('status_code'),
+                       model=failed.get('error_model') if failed.get('error_kind') == 'model' else None)
+
+    def _reveal_check_reply(self, trace, step, context, reply):
+        started = perf_counter()
+        model = self.config.models.judge
+        messages = []
+        request = {'model': model, 'messages': messages, 'schema': RevealCheck.model_json_schema()}
+        trace[step] = {'request': request}
+        try:
+            system = request['system'] = read_prompt('check_reveal')
+            content = json.dumps({**context, 'assistant_text': reply}, ensure_ascii=False)
+            # Keep every relevant secret and the whole draft. An oversized check cannot approve it.
+            if len(content) > 48_000:
+                raise LLMError('秘めた過去の検査に必要な入力が上限を超えました。')
+            messages.append({'role': 'user', 'content': content})
+            with span(step + '.llm'):
+                result = for_step(self.client, step, 'chat').generate_json(model, system, messages, RevealCheck)
+            trace[step] = result.trace()
+            output = RevealCheck.model_validate(result.parsed)
+            kept = quoted_problems(output.problems, context['user_text'], reply)
+            if len(kept) != len(output.problems):
+                trace[step]['ignored'] = 'ユーザーの発言だけを引用した指摘を除外しました。'
+            checked = Check.model_validate({'problems': [p.model_dump() for p in kept]})
+            trace[step]['response']['parsed'] = checked.model_dump(mode='json')
+            trace[step]['state'] = 'completed'
+            return checked
+        except Exception as error:
+            trace[step].update(getattr(error, 'trace', None) or {})
+            if not trace[step].get('request'):
+                trace[step]['request'] = request
+            if not trace[step].get('response'):
+                trace[step]['response'] = {'text': None, 'parsed': None}
+            warning = '秘めた過去の検査に失敗しました。この文は公開せず復旧経路へ進みます。'
+            trace[step].update(error=warning, warnings=[warning], state='failed')
+            return None
+        finally:
+            trace[step].setdefault('latency_ms', round((perf_counter() - started) * 1000, 2))
 
     def _judge_reply(self, trace, step, context, reply, schema):
         started = perf_counter()

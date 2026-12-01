@@ -40,7 +40,8 @@ def skip_reason(config):
 
 def prejudge(client, config, system, messages, metadata, *, capture=None, purpose='chat', questions=None,
              choices=None, past_text=None):
-    from cbs.pipeline import PreJudge, PastReference
+    from cbs.pipeline import PreJudge
+    # past_text remains accepted for replay of existing D2 records.
     started = perf_counter()
     ctx = json.loads(messages[-1]['content'])
     questions = questions if questions is not None else questions_for(ctx)
@@ -65,18 +66,12 @@ def prejudge(client, config, system, messages, metadata, *, capture=None, purpos
         if v['reveal_secret'] != 'none':
             data['reveal_request'] = {'secret_id': v['reveal_secret'], 'manner': v['reveal_manner']}
         if v['asks_about_past']:
-            from cbs.llm.decision import request_guard
-            if guard := request_guard.get():
-                guard(config.models.judge)
-            text = for_step(client, 'pre_judge', purpose).generate_json(config.models.judge,
-                (past_text if past_text is not None else read_prompt('decision_past_text')) + '\n' + system, messages, PastReference)
-            metadata['past_reference'] = {'model': text.model, 'usage': text.usage, 'latency_ms': text.latency_ms}
-            for target in text.parsed.targets:
-                i = next((i for i, e in enumerate(ctx['life_history_elements']) if e['id'] == target.life_ref), None)
-                if i is not None and v[f'past_{i}'] != 'none':
-                    selected = v[f'past_{i}']
-                    data['past_reference']['targets'].append(target.model_copy(update={
-                        'known': selected.startswith('known_'), 'major': selected.endswith('_major')}).model_dump())
+            for i, element in enumerate(ctx['life_history_elements']):
+                selected = v[f'past_{i}']
+                if selected != 'none':
+                    data['past_reference']['targets'].append({
+                        'life_ref': element['id'], 'aspect': '',
+                        'known': selected.startswith('known_'), 'major': selected.endswith('_major')})
         parsed = PreJudge.model_validate(data)
         # Keep the judge's exact input in the trace, so a later replay can re-ask the judge.
         return LLMResult(parsed.model_dump_json(), parsed, result.usage,

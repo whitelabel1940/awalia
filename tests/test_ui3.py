@@ -60,7 +60,8 @@ def test_settings_save_keeps_previous_file_on_persistent_failure(tmp_path, monke
 @pytest.mark.parametrize('opening,idle', [('many', False), ('normal', False), ('reserved', True), ('off', True), ('off', False)])
 def test_shared_talk_switch_legacy_and_saved_settings(pipeline, opening, idle):
     p = pipeline
-    p.config.autonomy = AutonomyConfig(opening=opening, idle_nudge=idle)
+    # This test isolates the talk switch from scheduled daily-life generation.
+    p.config.autonomy = AutonomyConfig(opening=opening, idle_nudge=idle, daily_life={'enabled': False})
     with TestClient(create_app(p)) as client:
         legacy = client.get('/api/settings').json()['autonomy']
         assert legacy['opening'] == opening

@@ -5,8 +5,17 @@ import {api,node,field,shell,action,confirmDialog} from './ui.js';
 import {sequence,explanation,chapters,choiceCards,onboardingChrome,notice,partnerRoute,setupHelper} from './onboarding.js';
 import {modelRoleFields} from './model-role.js';
 import {embeddingDownload} from './embedding-download.js';
+import {onboardingDiagram} from './onboarding-diagrams.js';
 
 export const roleNames={actor:'会話',judge:'返事の確認',decision:'場面の読み取り',steward:'記憶の整理',embedding:'記憶の検索',research:'調べもの',vision:'画像の読み取り'};
+const providerDescriptions={
+  openrouter:'複数の会社の AI をまとめて使えます。',
+  gemini:'Google のモデルを使います。',
+  openai:'OpenAI のモデルを使います。',
+  anthropic:'Anthropic のモデルを使います。',
+  local:'このパソコンで動くモデルを使います。',
+  none:'この機能は使いません。'
+};
 export function decisionChoices(models){
   const providers=new Set(['actor','judge'].map(r=>models[r]?.split('/')[0]));
   return ['gemini','openrouter'].filter(p=>providers.has(p)).map(p=>[
@@ -35,7 +44,7 @@ export async function onboardingAI(parent,{partnerOnly=false,first=!partnerOnly,
   const descriptions={oauth:'OpenRouter の画面で許可するだけ。キーのコピーは要りません。',key:'各社のサイトで発行したキーを貼り付けます。',mixed:'会話と返事の確認に、それぞれ向いた AI を使います。',openai:'OpenAI のキーでまとめて使います。',gemini:'Gemini のキーでまとめて使います。',claude:'Claude とローカルの記憶検索を使います。',custom:'役割ごとに使うサービスとモデルを選びます。',router:'ひとつのキーで複数の AI を使います。',direct:'それぞれのサービスに直接つなぎます。'};
   function choice(body,title,options,key){choiceCards(body,title,options.map(([v,l])=>[v,l,descriptions[v]]),draft[key],v=>draft[key]=v);}
   let decisionBox;
-  function decisionRole(body){draft.models.decision=reconcileDecision(draft.models);choiceCards(body,'場面の読み取り',[...decisionChoices(draft.models),['','返事の確認と同じ AI']],draft.models.decision,v=>draft.models.decision=v);body.append(node('p','話の重さや、どの記憶・約束が今の話に関係するかを、返事の前に素早く見分けます。'),node('p','選ぶことに特化したモデルです。返事が出るまでが約3秒短くなります。','small muted'));}
+  function decisionRole(body){draft.models.decision=reconcileDecision(draft.models);choiceCards(body,'場面の読み取り',[...decisionChoices(draft.models),['','返事の確認と同じ AI']],draft.models.decision,v=>draft.models.decision=v);body.append(node('p','返事の前に、どの記憶を思い出すかなどを素早く判断する専用モデルです。使うと返事が約3秒速くなります。','small muted'));}
   function modelRole(body,role){
     if(role==='decision'){decisionBox=node('div');body.append(decisionBox);decisionRole(decisionBox);return;}
     const value=draft.models[role]||'',parts=value.split('/');let provider=parts.shift()||'gemini',model=parts.join('/');
@@ -49,7 +58,7 @@ export async function onboardingAI(parent,{partnerOnly=false,first=!partnerOnly,
       draft.models[role]=provider==='none'?'':`${provider}/${model.trim()}`;
       if(role==='judge'&&!settingsEntry)draft.models.steward=draft.models.judge;
       if(['actor','judge'].includes(role)&&decisionBox?.isConnected){decisionBox.replaceChildren();decisionRole(decisionBox);}
-    },(p,title,options,value,change)=>choiceCards(p,title,Object.entries(options).map(([v,l])=>[v,l,`${l} のモデルを使います。`]),value,change),{onboarding:true,examples:p=>{const candidate=cfg.advanced_presets.map(x=>x.models[role]).find(m=>m?.startsWith(p+'/'));return candidate?.slice(p.length+1)||'';}});
+    },(p,title,options,value,change)=>choiceCards(p,title,Object.entries(options).map(([v,l])=>[v,l,Object.hasOwn(providerDescriptions,v)?providerDescriptions[v]:'用意した接続先の URL とモデル名を指定します。']),value,change),{onboarding:true,examples:p=>{const candidate=cfg.advanced_presets.map(x=>x.models[role]).find(m=>m?.startsWith(p+'/'));return candidate?.slice(p.length+1)||'';}});
   }
   const settingsPayload=(providers={})=>({llm:{mode:simple?'simple':'advanced',zdr_only:draft.zdr,...(Object.keys(providers).length?{providers}:{})},...(simple?{simple:draft.simple}:{models:draft.models})});
   async function save(){
@@ -65,10 +74,20 @@ export async function onboardingAI(parent,{partnerOnly=false,first=!partnerOnly,
   const screens=[
     // The first screen carries the consent too, so starting is one press.
     {id:'welcome',label:showConsent?'同意してはじめる':'はじめる',pending:showConsent,enter:({setReady})=>{consentReady=setReady;setReady(!showConsent||consent.agreed());},render:async body=>{body.classList.add('welcome');const logo=node('div',undefined,'welcome-logo');for(const theme of ['light','dark']){const image=node('img',undefined,`brand-${theme}`);image.src=`/static/brand/vertical-${theme}.svg`;image.alt=theme==='light'?'Awalia ふたりのあわいに、絆を育む。':'';if(theme==='dark')image.setAttribute('aria-hidden','true');logo.append(image);}body.append(logo);if(showConsent){const box=node('div',undefined,'welcome-consent');body.append(box);const copy=await explanation(box,'consent');consent=await telemetryConsent(box,{onChange:ready=>consentReady(ready)});return copy;}},next:async copy=>{if(showConsent&&!state.consent){if(!consent.agreed())return false;await consent.save();state=await api('/api/onboarding/consent',{version:copy.version});}return 'ai';}},
-    {...copyScreen('ai'),render:async body=>{const copy=await explanation(body,'ai');if(!settingsEntry)setupHelper(body,{describe:false});return copy;},next:()=>cfg.ai_ready&&cfg.connection_verified?'summary':'method'},
+    {...copyScreen('ai'),render:async body=>{
+      const copy=await explanation(body,'ai');
+      if(!settingsEntry){
+        const divider=body.querySelector(':scope > .explanation-rule');
+        const guidance=body.querySelectorAll(':scope > .explanation-rule ~ *');
+        setupHelper(body,{describe:false}).prepend(...guidance);
+        divider?.remove();
+      }
+      return copy;
+    },next:()=>cfg.ai_ready&&cfg.connection_verified?'summary':'method'},
     {id:'method',render:body=>choice(body,'設定のしかた',[['oauth','かんたん（OpenRouter と連携）'],['key','API キーで設定']],'method'),next:()=>draft.method==='oauth'?'oauth':'combination'},
     {id:'oauth',back:'method',pending:true,render:body=>{
-      body.append(node('h2','OpenRouter と連携する'),node('p','OpenRouter のアカウントと、購入済みのクレジットが必要です。まだの時は、先に用意してから押してください。'),node('p','ブラウザで連携したら、この画面で次へ進めます。'));
+      body.append(node('h2','OpenRouter と連携する'),node('p','先に OpenRouter のアカウントと少額クレジットを用意してから、下のボタンを押してください。'));
+      body.append(onboardingDiagram('oauth-steps'));
       const credits=node('p',undefined,'small muted'),link=node('a','アカウント作成・クレジットの購入（OpenRouter）');link.href='https://openrouter.ai/settings/credits';link.target='_blank';link.rel='noopener noreferrer';credits.append(link);body.append(credits);
     },enter:({body,setReady})=>{stopLogin?.();setReady(oauthReady);let status;
       const login=action(body,'OpenRouter と連携する',async()=>{try{simple=true;choosePreset('mixed');if(!settingsEntry)await api('/api/settings',{llm:{mode:'simple'},simple:{actor:preset('mixed').actor,judge:preset('mixed').judge}},'PUT');stopLogin?.();stopLogin=await openRouterLogin(body,updated=>{cfg=updated;oauthReady=true;login.disabled=true;status.update('連携できました。');setReady(true);},()=>{status.update('ブラウザでの連携を待っています… うまくいかない時や、ブラウザの画面を閉じた時は、もう一度押せます。','waiting');},error=>status.update(error.message,'error'));}catch(error){status.update(error.message,'error');}});const connect=login.onclick;login.onclick=async()=>{await connect();login.disabled=oauthReady;};login.disabled=oauthReady;status=notice(body,oauthReady?'連携できました。':'');
@@ -95,8 +114,13 @@ export async function onboardingAI(parent,{partnerOnly=false,first=!partnerOnly,
       }
       if(Object.entries(draft.models).some(([role,m])=>!['embedding','stt'].includes(role)&&m?.startsWith('local/')))field(body,'ローカルモデルの URL',draft.urls.local||cfg.llm.providers.local?.base_url||'',v=>draft.urls.local=v);
     },next:async()=>{if(settingsEntry)return 'entry-summary';await save();return Object.values(draft.models).some(m=>m?.startsWith('openrouter/'))?'zdr':'check';}},
-    {id:'zdr',render:body=>{const options=[[false,'限定しない','つながりやすさを優先して使います。'],[true,'保存しない提供元だけを使う','内容を保存しないと申告している提供元に限定します。']];if(draft.zdr)options.reverse();choiceCards(body,'会話を保存しない提供元だけを使う？',options,draft.zdr,v=>draft.zdr=v);},next:async()=>{if(settingsEntry)return 'entry-summary';await api('/api/settings',{llm:{zdr_only:draft.zdr}},'PUT');return 'check';}},
-    {id:'check',pending:true,back:'keys',next:()=> 'summary',render:body=>body.append(node('h2','接続の確認')),enter:async({active,body,setReady})=>{const waiting=node('p','選んだ AI に、会話・返事の確認・記憶の整理・記憶の検索と、使う時は場面の読み取りに短い確認を送っています。ふつうは数秒〜30秒ほどです。','progress working');waiting.setAttribute('role','status');body.append(waiting);try{await api('/api/settings/connection',{});cfg=await api('/api/settings');if(active()){waiting.remove();notice(body,'接続の確認が完了しました。');setReady(true);}}catch(error){if(active()){waiting.remove();body.querySelector('h2').textContent='つながりませんでした';notice(body,error.message,'error');if(!settingsEntry)setupHelper(body);}}}},
+    {id:'zdr',render:body=>{
+      const options=[[false,'限定しない','つながりやすさを優先して使います。'],[true,'保存しない提供元だけを使う','内容を保存しないと申告している提供元に限定します。']];
+      if(draft.zdr)options.reverse();
+      const choices=choiceCards(body,'会話を保存しない提供元だけを使う？',options,draft.zdr,v=>draft.zdr=v);
+      choices.firstElementChild.after(node('p','迷ったら、つながりやすい「限定しない」がおすすめです。'),onboardingDiagram('ai-zdr'));
+    },next:async()=>{if(settingsEntry)return 'entry-summary';await api('/api/settings',{llm:{zdr_only:draft.zdr}},'PUT');return 'check';}},
+    {id:'check',pending:true,back:'keys',next:()=> 'summary',render:body=>body.append(node('h2','接続の確認')),enter:async({active,body,setReady})=>{const waiting=node('p','選んだ AI が正しく動くか、会話や記憶の整理などに短いテストを送っています。ふつうは数秒〜30秒ほどかかります。','progress working');waiting.setAttribute('role','status');body.append(waiting);try{await api('/api/settings/connection',{});cfg=await api('/api/settings');if(active()){waiting.remove();notice(body,'接続の確認が完了しました。');setReady(true);}}catch(error){if(active()){waiting.remove();body.querySelector('h2').textContent='つながりませんでした';notice(body,error.message,'error');if(!settingsEntry)setupHelper(body);}}}},
     {id:'summary',back:()=>{needsAI=true;draft.method='key';return 'keys';},label:'次へ',render:body=>{body.append(node('h2','使うモデルの確認'));for(const [role,title]of Object.entries(roleNames))body.append(node('p',`${title}: ${modelLabel(cfg.models[role],cfg,role)}${role==='actor'?'（'+cfg.models[role].split('/').at(-1)+'）':''}`));},next:async()=>{if(repair)return 'done';await api('/api/setup/voice-step',{skipped:true});return 'partner';}},
     {...copyScreen('partner','パートナー'),next:()=> 'done'}
   ];

@@ -18,10 +18,14 @@ from cbs.knowing import KnowingStore, SCHEMA as KNOWING_SCHEMA
 from cbs.import_store import ImportStore, SCHEMA as IMPORT_SCHEMA
 from cbs.requests import RequestStore, SCHEMA as REQUEST_SCHEMA
 from cbs.days import DaysStore, SCHEMA as DAYS_SCHEMA
+from cbs.existence import EXISTENCE_SCHEMA
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS llm_failures (
  provider TEXT PRIMARY KEY, kind TEXT NOT NULL, status_code INTEGER
+);
+CREATE TABLE IF NOT EXISTS llm_model_failures (
+ model TEXT PRIMARY KEY, provider TEXT NOT NULL, status_code INTEGER
 );
 CREATE TABLE IF NOT EXISTS sessions (
  id TEXT PRIMARY KEY, character_id TEXT NOT NULL, title TEXT NOT NULL, created_at TEXT NOT NULL
@@ -145,6 +149,7 @@ class Store(MemoryStore, InterestStore, AutonomyStore, StorageStore, ReadingStor
             connection.executescript(IMPORT_SCHEMA)
             connection.executescript(REQUEST_SCHEMA)
             connection.executescript(DAYS_SCHEMA)
+            connection.executescript(EXISTENCE_SCHEMA)
             connection.execute("UPDATE import_batches SET status='cancelled',cancel_requested=0 WHERE status IN ('running','cancelling')")
             connection.execute("CREATE TABLE IF NOT EXISTS note_entries (id INTEGER PRIMARY KEY, character_id TEXT NOT NULL, kind TEXT NOT NULL, source_id INTEGER NOT NULL, text TEXT NOT NULL, created_at TEXT NOT NULL, UNIQUE(character_id, kind, source_id))")
             self.migrate_vectors(connection, self.embedding_model)
@@ -160,7 +165,8 @@ class Store(MemoryStore, InterestStore, AutonomyStore, StorageStore, ReadingStor
                 "interest_evidence": [("source_activity", "INTEGER REFERENCES activities(id)")],
                 "activities": [("interest_id", "INTEGER REFERENCES interests(id) ON DELETE SET NULL")],
                 "episodes": [("conversation_id", "INTEGER REFERENCES conversations(id)")],
-                "canon_facts": [("event_date", "TEXT")],
+                "canon_facts": [("event_date", "TEXT"), ("status", "TEXT NOT NULL DEFAULT 'current'"),
+                                ("source_activity", "INTEGER REFERENCES activities(id)")],
                 "user_facts": [("private", "INTEGER NOT NULL DEFAULT 0"), ("private_category", "TEXT"),
                                ("mention_override", "INTEGER"), ("follow_up", "INTEGER NOT NULL DEFAULT 0")],
                 "interests": [("elaborate", "TEXT NOT NULL DEFAULT 'may_elaborate'")],
@@ -436,8 +442,10 @@ class Store(MemoryStore, InterestStore, AutonomyStore, StorageStore, ReadingStor
         plans = [{**history[-1], "state": history[-1]["kind"], "events": history} for history in histories]
         return [plan for plan in plans if not active_only or plan["state"] in ("proposed", "agreed", "rescheduled")]
 
-    def _canon(self, connection, character_id, kind, content, source_turn, life_ref, event_date=None):
-        existing = connection.execute("SELECT id,created_at FROM canon_facts WHERE character_id=? AND kind=? AND content=?",
+    def _canon(self, connection, character_id, kind, content, source_turn, life_ref, event_date=None,
+               provenance='ai_generated', source_activity=None, revision=False):
+        existing = connection.execute("SELECT id,created_at,status FROM canon_facts WHERE character_id=? AND kind=? AND content=? "
+                                      + ("AND status='current' " if revision else '') + 'ORDER BY id DESC LIMIT 1',
                               (character_id, kind, content)).fetchone()
         if existing:
             if source_turn and clock.parse(now()) < clock.parse(existing['created_at']):
@@ -445,10 +453,10 @@ class Store(MemoryStore, InterestStore, AutonomyStore, StorageStore, ReadingStor
             return None
         row = connection.execute(
             # Migrated preference IDs still identify facts in legacy traces; never reuse them.
-            "INSERT INTO canon_facts (id, character_id, kind, content, source_turn, life_ref, created_at, event_date) "
+            "INSERT INTO canon_facts (id, character_id, kind, content, source_turn, life_ref, created_at, event_date, provenance, source_activity) "
             "VALUES ((SELECT COALESCE(MAX(id), 0)+1 FROM (SELECT id FROM canon_facts UNION ALL "
-            "SELECT migrated_canon FROM interests)), ?, ?, ?, ?, ?, ?, ?)",
-            (character_id, kind, content, source_turn, life_ref, now(), event_date),
+            "SELECT migrated_canon FROM interests)), ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (character_id, kind, content, source_turn, life_ref, now(), event_date, provenance, source_activity),
         )
         return dict(connection.execute("SELECT * FROM canon_facts WHERE id=?", (row.lastrowid,)).fetchone())
 
@@ -458,7 +466,7 @@ class Store(MemoryStore, InterestStore, AutonomyStore, StorageStore, ReadingStor
 
     def list_canon(self, character_id):
         with self.connect() as connection:
-            return [dict(row) for row in connection.execute("SELECT * FROM canon_facts WHERE character_id=? ORDER BY id", (character_id,))]
+            return [dict(row) for row in connection.execute("SELECT * FROM canon_facts WHERE character_id=? AND status='current' ORDER BY id", (character_id,))]
 
     def history(self, session_id, limit=None):
         self.get_session(session_id)

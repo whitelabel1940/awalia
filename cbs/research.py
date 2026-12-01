@@ -65,6 +65,15 @@ def unpacked(value):
     return json.loads(zlib.decompress(value))
 
 
+def unpack_raw(value):
+    """Read compressed Decision answers and legacy JSON text."""
+    if value is None:
+        return None
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return unpacked(bytes(value))
+    return json.loads(value)
+
+
 def clean(client, value):
     """Use the existing credential sanitizer on every string, including nested JSON strings."""
     if isinstance(value, str):
@@ -153,7 +162,7 @@ class ResearchDB:
                    'VALUES (?,?,?,?,?,?,?,?,?,?,?)',
                    (record_id, judge_key(model), source, clock.iso(), int(parsed is not None and not error_kind), error_kind,
                     latency_ms, cost_usd, dumps(parsed) if parsed is not None else None,
-                    dumps(raw_answers(raw)) if raw is not None else None,
+                    packed(raw_answers(raw)) if raw is not None else None,
                     dumps(projected(parsed, ctx)) if parsed is not None else None))
 
     def input(self, record):

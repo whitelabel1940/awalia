@@ -12,12 +12,12 @@ import {settingTemplates,aiQuestionChoices,aiQuestionConflict} from './setting-c
 import {welcomeRestore} from './restore.js';
 let restoreWelcome=false;
 const params=new URLSearchParams(location.search), augmentId=params.get('augment'), lookOnly=params.has('look');
-const data={id:`partner_${crypto.randomUUID().replaceAll('-','').slice(0,12)}`,basics:{name:''},world:{preset:'現代日本',contact:'A'},persona:{ai_question:'immersive',open_style:'hinted'},text:null,now:{likes:[],life:{}},answers:{},life:{},elaborate:{default:'may_elaborate'},adaptive_questions:[],adaptive_answers:{},conflict_resolutions:[],review_notes:{}};
+const data={id:`partner_${crypto.randomUUID().replaceAll('-','').slice(0,12)}`,basics:{name:''},world:{preset:'現代日本',contact:'A'},persona:{ai_question:'immersive',open_style:'hinted'},being_mode:null,text:null,now:{likes:[],life:{}},answers:{},life:{},elaborate:{default:'may_elaborate'},adaptive_questions:[],adaptive_answers:{},conflict_resolutions:[],review_notes:{}};
 const resumeImport=params.get('import');if(resumeImport&&/^[a-z][a-z0-9_\-]{0,63}$/.test(resumeImport))data.id=resumeImport;
 let catalog, plan, step=4, pending=false, draftJob, questionIndex=0, adaptiveIndex=0, adaptiveGenerated=false, adaptiveParents={}, augmentQuestions=[], name='';
 // Preserve question IDs across repeated planning and back navigation.
 const asked=new Map();
-let profileText, createdResult;
+let profileText, createdResult, aiPromptDef=null;
 let onboardingRender,creationVersion=0;
 function select(parent,title,options,value,change){if(!onboardingRender)return nativeSelect(parent,title,options,value,change);const state={value};choiceCards(parent,title,Object.entries(options).map(([v,l])=>[v,l,policyDescriptions[v]||'']),value,v=>{state.value=v;change(v);});return state;}
 let cleanAugment=()=>{};
@@ -58,7 +58,16 @@ function backButton(text,fn){return button(text,fn,false,$('navigation'),true);}
 function navigation(){const back=node('div',undefined,'wizard-back'),forward=node('div',undefined,'wizard-forward');$('navigation').replaceChildren(back,forward);}
 
 function forgetSettingChecks(){for(const [id,c]of checkRecords)if(!c.question_ref)checkRecords.delete(id);for(const key of Object.keys(data.review_notes))if(key.startsWith('setting:'))delete data.review_notes[key];}
+function textChanged(){profileText=undefined;aiPromptDef=null;data.being_mode=null;data.conflict_resolutions=[];forgetSettingChecks();checkRecords.clear();clearAdaptive();}
 function editWorld(key,value){data.world[key]=value;forgetSettingChecks();if(key==='contact')dropStaleContactAnswers();}
+function beingCheckResolved(check){
+  if(!data.being_mode||!aiPromptDef)return false;
+  const normalize=value=>value.replace(/^\s*(?:[-・*]|\d+[.)．、]|[（(]\d+[)）])\s*/gm,'').replace(/\s+/g,'');
+  const chosen=normalize(aiPromptDef.quote),quote=normalize(check.quote);
+  return chosen&&quote&&(chosen.includes(quote)||quote.includes(chosen))&&
+    (check.question_ref||check.setting==='world'||
+     (check.setting==='persona.ai_question'&&data.being_mode==='world_being'&&data.persona.ai_question!=='honest'));
+}
 // Some questions offer different choices per contact (living together or not).
 function contactChoices(q){const by=q.contact_choices;return by?(by[data.world.contact]||by.default):null;}
 // An answer picked under another contact no longer fits; drop it so the question is asked again.
@@ -76,8 +85,8 @@ async function job(path,body,{background=false}={}){
 async function readPlan(){
   const j=await job('/api/bootstrap/plan',data);plan=j.result;for(const q of plan.questions)asked.set(`${q.group}:${q.id}`,q);
   prefillVoice(plan.reader);
-  const checks=[...(plan.reader.setting_conflicts||[]),...(plan.confirmation_required||[])],currentKeys=new Set(checks.map(checkKey));
-  for(const [key,c]of checkRecords)if(c.setting==='persona.ai_question'&&!c.choice&&!currentKeys.has(key))checkRecords.delete(key);
+  const checks=[...(plan.reader.setting_conflicts||[]),...(plan.confirmation_required||[])].filter(c=>!beingCheckResolved(c)),currentKeys=new Set(checks.map(checkKey));
+  for(const [key,c]of checkRecords)if(beingCheckResolved(c)||(c.setting==='persona.ai_question'&&!c.choice&&!currentKeys.has(key)))checkRecords.delete(key);
   for(const c of checks){
     const key=checkKey(c),previous=checkRecords.get(key);checkRecords.set(key,{selectedAnswer:data.persona.ai_question,...previous,...c});
   }
@@ -87,8 +96,9 @@ async function readProfile(){
   if((!data.text&&!data.import_batch_ids?.length)||data.text===profileText)return;
   const j=await job('/api/bootstrap/read',{id:data.id,text:data.text,persona:data.persona,import_batch_ids:data.import_batch_ids||[]});plan=j.result;profileText=data.text;
   const profile=plan.reader.profile;
+  aiPromptDef=profile?.ai_prompt_definition??null;
   if(profile?.name)data.basics.name=profile.name.value;
-  if(profile)for(const [key,item]of Object.entries(profile.world))if(item)data.world[key]=item.value;
+  if(profile)for(const [key,item]of Object.entries(profile.world))if(item&&(key!=='being'||!data.being_mode))data.world[key]=item.value;
   dropStaleContactAnswers();
   if(profile&&Object.values(profile.world).some(Boolean))data.world.preset='自由記述';
   // Draft the speech fields from the text; keep anything the user typed themselves.
@@ -113,14 +123,22 @@ function question(parent,q,group){
   const values=group==='now'?data.now.life:data[group];let current=values[q.id]||{answer:['leave_open'],text:null};
   if(typeof current==='string')current={answer:[current]};if(Array.isArray(current))current={answer:current};
   const box=node('fieldset',undefined,'qcard');box.append(node('legend',q.scene));if(q.multi)box.append(node('p','2つまで選べます。','small muted'));
+  const relationship=group==='life'&&q.id==='Q4'?node('div'):null;
+  function renderRelationship(){
+    relationship.replaceChildren();
+    if(current.answer.length!==2)return;
+    select(relationship,'2つ選んだときの関係',{same:'同じ人物',different:'別の人物'},current.relationship_grouping||'different',v=>{
+      current.relationship_grouping=v;values[q.id]=current;invalidateChoice(group,q.id);
+    });
+  }
   const checks=[],open=new Set(['leave_open','unknown',...(q.open_choices||[])]);
   const offered=contactChoices(q);
   const choices=Object.entries({...(offered?Object.fromEntries(offered.map(k=>[k,q.choices[k]])):q.choices),leave_open:'決めないでおく（話していくうちに分かる）'}).filter(([key])=>key!=='unknown').sort(([a],[b])=>a==='leave_open'?-1:b==='leave_open'?1:0);
   for(const [key,text] of choices){const label=node('label',undefined,'choice'),e=node('input');e.type=q.multi?'checkbox':'radio';e.name=`${group}_${q.id}`;e.value=key;e.checked=current.answer.includes(key)||(key==='leave_open'&&current.answer.includes('unknown'));label.append(e,node('span',text));box.append(label);checks.push(e);
-    e.onchange=()=>{let chosen;if(q.multi){if(open.has(key)){for(const c of checks)c.checked=c===e;e.checked=true;}else for(const c of checks)if(open.has(c.value))c.checked=false;chosen=checks.filter(c=>c.checked).map(c=>c.value);if(chosen.length>2){e.checked=false;report(new Error('選べるのは2つまでです。'));return;}if(!chosen.length)chosen=['leave_open'];}else chosen=[key];current={...current,answer:chosen};if(group==='life'&&q.id==='Q4'&&chosen.length===2)current.relationship_grouping=current.relationship_grouping||'different';else delete current.relationship_grouping;for(const c of checks)c.checked=chosen.includes(c.value);values[q.id]=current;invalidateChoice(group,q.id);clearAdaptiveUnless(group);};
+    e.onchange=()=>{let chosen;if(q.multi){if(open.has(key)){for(const c of checks)c.checked=c===e;e.checked=true;}else for(const c of checks)if(open.has(c.value))c.checked=false;chosen=checks.filter(c=>c.checked).map(c=>c.value);if(chosen.length>2){e.checked=false;report(new Error('選べるのは2つまでです。'));return;}if(!chosen.length)chosen=['leave_open'];}else chosen=[key];current={...current,answer:chosen};if(relationship&&chosen.length===2)current.relationship_grouping=current.relationship_grouping||'different';else delete current.relationship_grouping;for(const c of checks)c.checked=chosen.includes(c.value);values[q.id]=current;invalidateChoice(group,q.id);clearAdaptiveUnless(group);if(relationship)renderRelationship();};
   }
   field(box,'補足（任意）',current.text,v=>{current={...current,text:v||null};values[q.id]=current;invalidateChoice(group,q.id);clearAdaptiveUnless(group);},'textarea');
-  if(group==='life'&&q.id==='Q4')select(box,'2つ選んだ場合の人物',{same:'同じ人物',different:'別の人物'},current.relationship_grouping||'different',v=>{if(current.answer.length===2){current.relationship_grouping=v;values[q.id]=current;invalidateChoice(group,q.id);}});
+  if(relationship){box.append(relationship);renderRelationship();}
   if(group==='now')policy(box,`now:${q.id}`,'この暮らしの設定');parent.append(box);
   return ()=>{values[q.id]=current;};
 }
@@ -189,7 +207,7 @@ function adaptiveScreen(parent){
     button(adaptiveIndex<data.adaptive_questions.length-1?'次の質問へ':'この内容を追加する',async()=>{commit();if(adaptiveIndex<data.adaptive_questions.length-1){adaptiveIndex++;render();}else await finishAugment();},true);
   }else {parent.append(node('p','今回は追加で確かめる場面はありません。','card'));button('この内容を追加する',finishAugment,true);}
 }
-function renderConfirmation(result,onboardingParent,onReviewChange=()=>{}){
+function renderConfirmation(result,onboardingParent,onReviewChange=()=>{},openStyleRow){
   const parent=onboardingParent;
   parent.append(node('h2',result.name,'partner-name'),node('p',result.introduction,'intro'));
   const speaking=card(parent,'話し方');
@@ -198,6 +216,7 @@ function renderConfirmation(result,onboardingParent,onReviewChange=()=>{}){
     for(const [title,value]of [['一人称',v.first_person],['普段の呼び方',v.second_person.default],['必要な時の呼び方',v.second_person.when_needed],['口調',v.register],['普段の返答',v.length.default],['長く話す時',v.length.expand_when],['語尾',(v.sentence_endings||[]).join(' / ')]])if(value){const row=node('div',undefined,'summary-row');row.append(node('span',title),node('div',value));c.append(row);}
   }
   const aiRow=node('div',undefined,'summary-row');aiRow.append(node('span','「AI なの？」への答え方'),node('div',aiQuestionChoices[data.persona.ai_question]));speaking.append(aiRow);
+  if(openStyleRow)speaking.append(openStyleRow);
   const decisions=[...checkRecords.values()].filter(c=>c.choice);
   if(decisions.length){const c=card(parent,'決めたこと');for(const decision of decisions)c.append(node('p',`「${decision.quote}」: ${decision.label}`));}
   const open=card(parent,'まだ決まっていない余白');
@@ -206,14 +225,14 @@ function renderConfirmation(result,onboardingParent,onReviewChange=()=>{}){
   group('昔のこと','まだ語られていない昔のことは、関係が深まるにつれて少しずつ分かっていきます。',result.open_past.map(p=>p.about));
   group('今の暮らし','決めていない暮らしや好みは、日々の会話で少しずつ形になっていきます。',result.open_now);
   const memories=card(parent,`${data.basics.name||name||'あなたのパートナー'}の最近の日常`),list=node('ul');for(const m of result.seed_memories)list.append(node('li',m.content));memories.append(list);
-  const review=card(parent,'補った内容の確認');review.append(node('p','補った内容を確かめてください。補足した項目は、もう一度人物像を作って確認できます。','check-note'));
   const supplements=new Map();
+  if(!result.author_review.length)return supplements;
+  const review=card(parent,'AI が補った部分の確認');review.append(node('p','AI が自動で補った内容を確かめてください。直したい項目を選ぶと、書き足した内容で人物像を作り直せます。','check-note'));
   for(const item of result.author_review){
-    const c=card(review);c.append(node('p',`何を補ったか: ${item.supplemented}`),node('p',`何をもとにしたか: ${item.based_on}`));
-    const choice=select(c,'この項目',{keep:'このままでよい',supplement:'補足する'},'keep',v=>{text.hidden=text.parentElement.hidden=v!=='supplement';if(v==='supplement')supplements.set(item.ref,text.value);else supplements.delete(item.ref);onReviewChange(supplements.size>0);});
-    const text=field(c,'足したいこと','',v=>{if(choice.value==='supplement')supplements.set(item.ref,v);},'textarea');text.hidden=text.parentElement.hidden=true;
+    const c=card(review);c.append(node('p',`AI が補ったこと: ${item.supplemented}`),node('p',`もとにした情報: ${item.based_on}`));
+    const choice=select(c,'この内容でよいですか？',{keep:'このままでよい',supplement:'直したいことを書く'},'keep',v=>{text.hidden=text.parentElement.hidden=v!=='supplement';if(v==='supplement')supplements.set(item.ref,text.value);else supplements.delete(item.ref);onReviewChange(supplements.size>0);});
+    const text=field(c,'どう直したいか','',v=>{if(choice.value==='supplement')supplements.set(item.ref,v);},'textarea');text.hidden=text.parentElement.hidden=true;
   }
-  if(!result.author_review.length)review.append(node('p','確かめてほしい補完はありません。','muted'));
   return supplements;
 }
 function render(){
@@ -257,12 +276,12 @@ function render(){
     $('navigation').replaceChildren();
     await onboardingPartner($('screen'),{data,commonChoices:catalog.questionnaire.common_choices,
       setRender:fn=>onboardingRender=fn,readProfile:async force=>{if(force)profileText=undefined;await readProfile();},readPlan:()=>readPlan(),editWorld,forgetSettingChecks,policy,likes,question,settingChecks,
-      textChanged:()=>{data.conflict_resolutions=[];forgetSettingChecks();checkRecords.clear();clearAdaptive();},
+      textChanged,aiPromptDefinition:()=>aiPromptDef,
       clearAdaptive,hasChecks:()=>checkRecords.size>0,unresolvedChecks:()=>[...checkRecords.values()].some(c=>!c.choice),
       questions:id=>id==='now'?[...asked.values()].filter(q=>q.group==='now'&&!plan.reader.items.some(i=>i.covers.includes(`now:${q.id}`))):sceneQuestions().filter(q=>q.section===({scenes:'relationship',depth:'depth',life:'life'})[id]),
       adaptive:async()=>{const j=await job('/api/bootstrap/adaptive',data,{background:true});return j.result;},
       create:async(revise=false)=>{const version=++creationVersion,j=await job(revise?`/api/bootstrap/jobs/${draftJob}/revise`:'/api/bootstrap/create',data,{background:true});if(version===creationVersion){draftJob=j.id;createdResult=j.result;}},
-      renderConfirmation:(p,onChange)=>renderConfirmation(createdResult,p,onChange),confirm:body=>api(`/api/bootstrap/jobs/${draftJob}/confirm`,body)
+      renderConfirmation:(p,onChange,openStyleRow)=>renderConfirmation(createdResult,p,onChange,openStyleRow),confirm:body=>api(`/api/bootstrap/jobs/${draftJob}/confirm`,body)
     },{secondPartner:!restoreWelcome,resumeImport:!!resumeImport});return;
   }
   if(augmentId){selectPartner(augmentId);name=(await api('/api/partner')).partner?.name||'';augmentQuestions=(await api(`/api/characters/${encodeURIComponent(augmentId)}/augment`)).questions;step=4;$('subtitle').textContent=`答えた分だけ、${name}の人物像に足されます。どの場面も任意です。`;}

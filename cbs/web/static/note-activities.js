@@ -24,6 +24,7 @@ export function recentActivities(parent,activities,archive){
         for(const activity of entries){
       // The day heading already carries the date.
       const entry=node('article',undefined,'note-entry');
+      const kind={daily_life:'暮らし',self_reflection:'考え事'}[activity.kind];if(kind)entry.append(node('span',kind,'badge'));
       entry.append(node('h4',plainMarkdown(activity.title)),node('p',plainMarkdown(activity.summary)),node('p',plainMarkdown(activity.impression),'impression'));
       const titles=activity.sources.map(s=>s.title).filter(Boolean);if(titles.length)entry.append(node('p',`読んだもの: ${titles.join('、')}`,'small muted'));day.append(entry);
     }}rendered=true;};

@@ -107,7 +107,7 @@ def test_archived_retrieval_uses_local_margin_and_override(pipeline):
         sid = pipeline.store.create_session('fixture')['id']
         cid = pipeline.store.prepare_conversation(sid)
         with pipeline.store.connect() as db:
-            for i, score in enumerate([.64, .5]):
+            for i, score in enumerate([.57, .5]):
                 db.execute("INSERT INTO memory_episodes (character_id,conversation_id,started_at,ended_at,summary,details,importance,pinned,embedding,created_at,status) VALUES ('fixture',?,'2026-01-01','2026-01-01',?,'d',.5,0,?,'2026-01-01','archived')",
                            (cid, f'episode {i}', pack_vector([score, math.sqrt(1-score**2)])))
         assert any(c['ref'] == 'memory:1' for c in retrieve(pipeline, 'query', []))

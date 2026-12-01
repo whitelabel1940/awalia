@@ -5,6 +5,15 @@ from datetime import timedelta
 from cbs import clock
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS daily_life_state (
+ character_id TEXT PRIMARY KEY, foundation_done INTEGER NOT NULL DEFAULT 0,
+ catchup_day TEXT
+);
+CREATE TABLE IF NOT EXISTS daily_life_slots (
+ character_id TEXT NOT NULL, day TEXT NOT NULL, hour INTEGER NOT NULL,
+ kind TEXT NOT NULL, activity_id INTEGER REFERENCES activities(id),
+ PRIMARY KEY(character_id, day, hour, kind)
+);
 CREATE TABLE IF NOT EXISTS inner_states (
  id INTEGER PRIMARY KEY, character_id TEXT NOT NULL, created_at TEXT NOT NULL,
  sentence TEXT NOT NULL, levels_json TEXT NOT NULL, trigger_ref TEXT NOT NULL,
@@ -190,7 +199,8 @@ class AutonomyStore:
         cfg = getattr(self, 'inner_config', InnerConfig())
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
-            row = db.execute('SELECT * FROM inner_states WHERE character_id=? ORDER BY id DESC LIMIT 1', (character_id,)).fetchone()
+            row = db.execute("SELECT * FROM inner_states WHERE character_id=? AND origin IN ('llm','time') "
+                             "ORDER BY id DESC LIMIT 1", (character_id,)).fetchone()
             if not row:
                 return None
             state = dict(row)
@@ -231,7 +241,7 @@ class AutonomyStore:
 
     def conversation_activities(self, character_id):
         # External adaptation materials remain in developer records only.
-        result = self.list_activities(character_id, recent=True)
+        result = self.list_activities(character_id, recent=True, information_only=True)
         for activity in result:
             if activity['kind'] == 'world_activity':
                 activity['sources'] = [s for s in activity['sources'] if s.get('in_world')]
@@ -401,9 +411,40 @@ class AutonomyStore:
                 self._thread(db, character_id, 'follow_up', t['topic'], t['detail'],
                              f"turn:{turn_id}:{t['event_date']}:{t['topic']}", t['weight'], due, turn_id)
 
-    def list_activities(self, character_id, recent=False):
+    def life_events(self, character_id, limit=3):
+        first = (clock.today() - timedelta(days=1)).isoformat()
+        with self.connect() as db:
+            rows = db.execute("SELECT * FROM activities WHERE character_id=? AND status='completed' "
+                "AND kind IN ('daily_life','self_reflection') AND " + clock.sql_day('created_at') + ">=? "
+                "AND julianday(created_at)<=julianday(?) ORDER BY id DESC" + (' LIMIT ?' if limit is not None else ''),
+                (character_id, first, clock.iso(), *((limit,) if limit is not None else ()))).fetchall()
+        return [{**dict(r), 'ref': f"activity:{r['id']}"} for r in rows]
+
+    def life_details(self, character_id, limit=None):
+        rows = [r for r in reversed(self.list_canon(character_id))
+                if r['provenance'] in ('daily_life_foundation', 'daily_life')]
+        return rows if limit is None else rows[:limit]
+
+    def change_life_detail(self, character_id, fact_id, content=None):
+        """Edit or delete one life detail. Only this detail stops being used; past events stay as recorded."""
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            old = db.execute("SELECT * FROM canon_facts WHERE character_id=? AND id=? AND status='current' "
+                "AND provenance IN ('daily_life_foundation','daily_life')", (character_id, fact_id)).fetchone()
+            if not old:
+                return False
+            if content == old['content']:
+                return True
+            db.execute("UPDATE canon_facts SET status='deleted' WHERE character_id=? AND id=?", (character_id, fact_id))
+            if content is not None:
+                self._canon(db, character_id, old['kind'], content, None, old['life_ref'],
+                            provenance=old['provenance'], revision=True)
+            return True
+
+    def list_activities(self, character_id, recent=False, *, information_only=False):
         with self.connect() as db:
             rows = db.execute('SELECT * FROM activities WHERE character_id=?' + (" AND status='completed'" if recent else '') +
+                              (" AND kind NOT IN ('daily_life','self_reflection')" if information_only else '') +
                               ' ORDER BY id DESC' + (' LIMIT 3' if recent else ''), (character_id,)).fetchall()
         return [{**dict(r), 'ref': f"activity:{r['id']}", 'queries': json.loads(r['queries_json']), 'sources': json.loads(r['sources_json'])} for r in rows]
 
@@ -435,5 +476,6 @@ class AutonomyStore:
         idle_max = (cfg.idle_rule() or (0, 0))[1]
         return {'day': today, 'tools': tools, 'activities_daily_max': cfg.activities_daily_max,
                 'research_remaining': tools['research']['remaining'],
-                'activities_remaining': max(0, cfg.activities_daily_max-sum(counts.values())),
+                'activities_remaining': max(0, cfg.activities_daily_max-sum(n for k, n in counts.items()
+                    if k not in ('daily_life', 'self_reflection'))),
                 'idle_remaining': max(0, idle_max-idle), 'idle_daily_max': idle_max}

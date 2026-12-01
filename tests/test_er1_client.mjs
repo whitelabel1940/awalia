@@ -14,6 +14,13 @@ const {showFailures,refreshFailures}=await import('../cbs/web/static/failures.js
 const limit={kind:'limit',provider:'openrouter',status_code:403,message:'API キーに設定した利用上限に達しています。キーの設定で上限を上げるか外してください。',link:{url:'https://openrouter.ai/settings/keys',label:'キーの設定を開く'}};
 report(apiError(limit));assert.equal($('error').querySelector('a').href,limit.link.url);assert($('error').textContent.includes('上限'));assert.equal($('error').querySelector('a').rel,'noopener noreferrer');
 report(apiError({...limit,message:'<img src=x onerror=alert(1)>',link:{url:'javascript:alert(1)',label:'危険'}}));assert(!$('error').querySelector('img'));assert(!$('error').querySelector('a'));assert($('error').textContent.includes('<img'));
+const model={kind:'model',message:'設定しているモデルは、提供が終わったか、このキーでは使えない状態です。',
+  link:{url:'#settings/ai',label:'設定の「AI と費用」を開く'}};
+report(apiError(model));
+const appLink=$('error').querySelector('a');
+assert.equal(appLink.getAttribute('href'),'#settings/ai');
+assert(!appLink.hasAttribute('target')&&!appLink.hasAttribute('rel'));
+report(apiError({...model,link:{url:'#other',label:'対象外'}}));assert(!$('error').querySelector('a'));
 showFailures([{...limit,message:'ソラが話せない状態です: '+limit.message}]);assert(!$('llm-failures').hidden);assert($('llm-failures').textContent.includes('ソラ'));
 showFailures([]);assert($('llm-failures').hidden);assert.equal($('llm-failures').children.length,0);
 
@@ -47,8 +54,11 @@ mode='http';send('HTTP でも失われない文');await tick();
 assert.equal($('message').value,'HTTP でも失われない文');assert.equal($('error').querySelector('a').href,limit.link.url);assert.equal(submitted.length,2);
 // Backend state drives the banner, including failures occurring while no chat request runs.
 notices=[];await refreshFailures();assert($('llm-failures').hidden);
-notices=[{...limit,message:'ソラが話せない状態です: '+limit.message}];
+notices=[{...model,message:'ソラが話せない状態です: '+model.message}];
 await Promise.all(polls.map(fn=>fn()));await tick();assert(!$('llm-failures').hidden);
+assert($('llm-failures').textContent.includes('このキーでは使えない'));
+assert.equal($('llm-failures').querySelector('a').getAttribute('href'),'#settings/ai');
+assert(!$('llm-failures').querySelector('a').hasAttribute('target'));
 location.hash='#settings';showFailures(notices);assert($('llm-failures').hidden);
 location.hash='#talk';notices=[];await refreshFailures();assert($('llm-failures').hidden);
 // Nothing about failure state is persisted in browser storage.

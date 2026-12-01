@@ -216,21 +216,32 @@ def _save_run(connection, turn_id, context, output, application, trace):
     connection.execute("UPDATE turns SET trace_json=? WHERE id=?", (dump_trace(turn_trace), turn_id))
 
 
+def steward_input(store, character, turn_id, judge, config):
+    """Build the bounded input; reference validation still reads every episode."""
+    model = store.current_model(character)
+    with store.connect() as connection:
+        turn = dict(connection.execute("SELECT * FROM turns WHERE id=?", (turn_id,)).fetchone())
+    episodes = store.list_episodes(model.character_id)
+    touched = list(dict.fromkeys(d.id for d in judge.domains_touched))
+    recent = []
+    for domain in touched:
+        recent.extend(sorted((e for e in episodes if e['domain'] == domain),
+                             key=lambda e: e['id'], reverse=True)[:config.episodes_per_domain])
+    context = {"user_text": turn["user_text"], "assistant_text": turn["assistant_text"], "session_id": turn["session_id"],
+               "conversation_id": turn["conversation_id"],
+               "summary": model.summary, "domains": [d.model_dump(mode="json") for d in model.domains if d.id in touched],
+               "signatures": [s.model_dump(mode="json") for s in model.signatures], "episodes": recent,
+               "episode_counts": {domain: episode_counts(episodes, domain) for domain in touched},
+               "pre_judge": judge.model_dump(mode="json")}
+    from cbs.memory import timed_turn
+    context["turn"] = timed_turn({k: turn[k] for k in ("id", "created_at", "assistant_at", "user_text", "assistant_text")})
+    return context
+
+
 def run_steward(pipeline, turn_id, judge):
     started, context, trace = perf_counter(), {}, {}
     try:
-        model = pipeline.store.current_model(pipeline.character)
-        with pipeline.store.connect() as connection:
-            turn = dict(connection.execute("SELECT * FROM turns WHERE id=?", (turn_id,)).fetchone())
-        episodes = pipeline.store.list_episodes(model.character_id)
-        touched = {d.id for d in judge.domains_touched}
-        context = {"user_text": turn["user_text"], "assistant_text": turn["assistant_text"], "session_id": turn["session_id"],
-                   "conversation_id": turn["conversation_id"],
-                   "summary": model.summary, "domains": [d.model_dump(mode="json") for d in model.domains if d.id in touched],
-                   "signatures": [s.model_dump(mode="json") for s in model.signatures], "episodes": episodes,
-                   "pre_judge": judge.model_dump(mode="json")}
-        from cbs.memory import timed_turn
-        context["turn"] = timed_turn({k: turn[k] for k in ("id", "created_at", "assistant_at", "user_text", "assistant_text")})
+        context = steward_input(pipeline.store, pipeline.character, turn_id, judge, pipeline.config.steward)
         messages = [{"role": "user", "content": json.dumps(context, ensure_ascii=False)}]
         trace = {"request": {"model": pipeline.config.models.steward, "system": (read_prompt("steward") + character_prefix(pipeline.character, actor=True, store=pipeline.store)), "messages": messages,
                              "schema": StewardOutput.model_json_schema()}}

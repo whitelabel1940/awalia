@@ -189,10 +189,13 @@ output_usd = 0.50
 [memory]
 candidate_max = 32
 # Combined Pre-Judge pool; unused allotments return to the similarity ranking.
-candidate_min_per_kind = { memory = 4, fact = 4, canon = 2, plan = 2, episode = 2, thread = 2, digest = 2, interest = 2, understanding = 2 }
-# 今の層: 会話由来の好み・関心が「定着」する条件（別々の日の回数と、最初から最後までの日数）、薄れるまでの日数
-interest_established_min_days = 3
-interest_established_min_span_days = 7
+candidate_min_per_kind = { memory = 4, fact = 4, canon = 2, plan = 2, episode = 2, thread = 2, digest = 2, interest = 2, understanding = 2, book = 0 }
+# 今の層では、隣り合う根拠の日付が 5 日以上離れたら次の波と数える。
+# 定着には別々の会話・活動が 2 件以上あり、3 波以上、または 2 波以上かつ最初から最後まで 14 日以上が必要。
+interest_established_wave_gap_days = 5
+interest_established_min_waves = 3
+interest_established_min_span_days = 14
+# 会話や自分の活動から生まれた関心が薄れるまでの日数。
 interest_fade_days = 45
 gap_minutes = 30
 day_boundary_hour = 4
@@ -204,6 +207,12 @@ digest_strength_threshold = 0.2
 archived_margin = 0.08
 # 手元のモデルは cbs/llm/local.py のモデル別既定値（ruri-v3-130m: 0.06）を使う。
 # 個別に上書きする場合: [memory.archived_margins] の "local/ruri-v3-130m" = 0.06
+
+[steward]
+episodes_per_domain = 12
+
+[packet]
+learned_per_domain = 10
 
 [knowing]
 candidate_max = 6
@@ -265,6 +274,12 @@ resident_opening_delay_seconds = 90 # 非表示の常駐起動から挨拶を判
 idle_pace = { many = { minutes = 20, daily_max = 6 }, normal = { minutes = 30, daily_max = 4 }, reserved = { minutes = 90, daily_max = 2 } }
 quiet_start_hour = 0
 quiet_end_hour = 8
+
+[autonomy.daily_life]
+enabled = true
+hours = [12, 18, 22]
+reflection = true
+details_max = 40
 
 [autonomy.tools.research]
 enabled = true

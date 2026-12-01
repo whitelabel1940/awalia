@@ -1,12 +1,16 @@
 """A public note contains only material already spoken or established."""
-from cbs.storage import dump_trace
-from cbs.llm.cost import for_step
 import json
+from collections import Counter
+from datetime import timedelta, timezone
 from typing import ClassVar
+
 from pydantic import BaseModel, ConfigDict, Field
+
 from cbs import clock
-from cbs.runtime import read_prompt
 from cbs.display_text import display_call
+from cbs.llm.cost import for_step
+from cbs.runtime import read_prompt
+from cbs.storage import dump_trace
 
 
 class DiaryEntry(BaseModel):
@@ -154,11 +158,12 @@ def reading_title(sources):
 
 
 def fill_activity_notes(pipeline):
-    """Turn each completed activity into a notebook entry: title, summary, and how the partner seemed to feel."""
+    """Turn completed activities eligible for the notebook into entries."""
     from cbs.pipeline import INTERNAL_MARKERS
     store, cid = pipeline.store, pipeline.config.character.id
     with store.connect() as db:
-        rows = db.execute("SELECT a.* FROM activities a WHERE a.character_id=? AND a.status='completed' AND NOT EXISTS "
+        rows = db.execute("SELECT a.* FROM activities a WHERE a.character_id=? AND a.status='completed' "
+            "AND a.kind != 'prepare_share' AND NOT EXISTS "
             "(SELECT 1 FROM note_entries n WHERE n.character_id=a.character_id AND n.kind='activity' AND n.source_id=a.id) ORDER BY a.id",
             (cid,)).fetchall()
     for row in rows:
@@ -195,6 +200,16 @@ def activity_weeks(store, cid):
     return [{**dict(row), 'loaded': i < 4} for i, row in enumerate(rows)]
 
 
+def _source_titles(sources):
+    sources = [s for s in sources if not s.get('internal')]
+    observed = [s for s in sources if s.get('observed_at')]
+    if observed:
+        return [{k: s[k] for k in ('title', 'uri', 'observed_at') if k in s} for s in observed[:5]]
+    # Grounding titles are often bare domains that repeat.
+    unique = list(dict.fromkeys(s['title'] for s in sources if s.get('title')))
+    return [{'title': title} for title in unique[:5]]
+
+
 def activity_notes(store, cid, limit=None, *, since=None, until=None):
     where, params = '', [cid]
     if since is not None:
@@ -206,23 +221,131 @@ def activity_notes(store, cid, limit=None, *, since=None, until=None):
     if limit is not None:
         params.append(limit)
     with store.connect() as db:
-        rows = db.execute("SELECT n.text, a.created_at, a.sources_json FROM note_entries n JOIN activities a ON a.id=n.source_id "
+        rows = db.execute("SELECT n.text, a.created_at, a.sources_json, a.kind FROM note_entries n JOIN activities a ON a.id=n.source_id "
             "WHERE n.character_id=? AND a.character_id=n.character_id AND n.kind='activity' AND a.status='completed'" + where +
             " ORDER BY substr(a.created_at,1,10) DESC, a.id DESC" + (' LIMIT ?' if limit is not None else ''), params).fetchall()
-    def titles(sources_json):
-        sources = json.loads(sources_json)
-        if any(s.get('observed_at') for s in sources):
-            return [{k: s[k] for k in ('title', 'uri', 'observed_at')} for s in sources if s.get('observed_at')][:5]
-        # Grounding titles are often bare domains that repeat; show each once, a few at most.
-        unique = list(dict.fromkeys(s.get("title", "") for s in json.loads(sources_json) if s.get("title") and not s.get('internal')))
-        return [{"title": t} for t in unique[:5]]
     result = []
     for r in rows:
         entry = json.loads(r['text'])
+        sources = json.loads(r['sources_json'])
         # Existing pre-M8b-2 notes also get distinct titles without rewriting their text.
-        entry['title'] = reading_title(json.loads(r['sources_json'])) or entry['title']
-        result.append({**entry, 'date': r['created_at'][:10],
-                       'sources': titles(r['sources_json'])})
+        entry['title'] = reading_title(sources) or entry['title']
+        result.append({**entry, 'kind': r['kind'], 'date': r['created_at'][:10],
+                       'sources': _source_titles(sources)})
+    return result
+
+
+_TIMELINE_INDEX = """
+WITH monologue_order AS (
+    SELECT m.id, m.trigger_ref,
+           CASE WHEN m.trigger_ref GLOB 'memory_job:*'
+                THEN COALESCE(lt.assistant_at, lt.created_at, c.last_activity_at, m.created_at)
+                ELSE m.created_at END AS created_at,
+           ROW_NUMBER() OVER (
+               PARTITION BY m.trigger_ref ORDER BY timeline_instant(m.created_at) DESC, m.id DESC
+           ) AS rank
+    FROM monologues m
+    -- Look up the job by primary key and require the exact trigger reference.
+    LEFT JOIN memory_jobs mj ON mj.id=CAST(substr(m.trigger_ref, length('memory_job:') + 1) AS INTEGER)
+                            AND m.trigger_ref='memory_job:' || mj.id
+    LEFT JOIN turns lt ON lt.id=mj.last_turn
+    LEFT JOIN conversations c ON c.id=mj.conversation_id
+    WHERE m.character_id=:cid
+), timeline AS (
+    SELECT a.id, a.created_at, 'activity:' || a.id AS trigger_ref, a.id AS activity_id,
+           n.id AS note_id, CASE WHEN :show THEN m.id END AS monologue_id
+    FROM activities a
+    LEFT JOIN note_entries n ON n.character_id=a.character_id AND n.kind='activity' AND n.source_id=a.id
+    LEFT JOIN monologue_order m ON m.trigger_ref='activity:' || a.id AND m.rank=1
+    WHERE a.character_id=:cid AND a.status='completed' AND a.kind != 'prepare_share'
+          AND (n.id IS NOT NULL OR m.id IS NOT NULL)
+    UNION ALL
+    SELECT id, created_at, trigger_ref, NULL, NULL, id FROM monologue_order
+    WHERE :show AND rank=1 AND trigger_ref NOT GLOB 'activity:*'
+)
+"""
+_TIMELINE_CARD_KINDS = frozenset({
+    'research', 'read_source', 'read_book', 'watch_video', 'read_wikipedia', 'browse_shopping', 'world_activity',
+})
+_TIMELINE_PRELOAD_WEEKS = 4
+
+
+def _timeline_instant(value):
+    # Normalize offsets for comparisons without losing subsecond precision in SQLite.
+    return clock.parse(value).astimezone(timezone.utc).isoformat(timespec='microseconds')
+
+
+def timeline_weeks(store, cid, *, include_monologues=True):
+    """Count each occupied local week without reading the archived entry bodies."""
+    with store.connect() as db:
+        return _timeline_weeks(db, cid, include_monologues)
+
+
+def _timeline_weeks(db, cid, include_monologues):
+    counts = Counter()
+    db.create_function('timeline_instant', 1, _timeline_instant)
+    rows = db.execute(_TIMELINE_INDEX + 'SELECT created_at FROM timeline', {'cid': cid, 'show': include_monologues})
+    for row in rows:
+        day = clock.parse(row['created_at']).date()
+        counts[day - timedelta(days=day.weekday())] += 1
+    return [{'week_start': week.isoformat(), 'count': counts[week], 'loaded': i < _TIMELINE_PRELOAD_WEEKS}
+            for i, week in enumerate(sorted(counts, reverse=True))]
+
+
+def timeline_entries(store, cid, *, since=None, until=None, include_monologues=True):
+    with store.connect() as db:
+        return _timeline_entries(db, cid, include_monologues, since=since, until=until)
+
+
+def _timeline_entries(db, cid, include_monologues, *, since=None, until=None):
+    from cbs.expression import EXPRESSIONS
+
+    db.create_function('timeline_instant', 1, _timeline_instant)
+    db.create_function('timeline_date', 1, lambda value: clock.parse(value).date().isoformat())
+    rows = db.execute(_TIMELINE_INDEX + """
+        , in_range AS (
+            SELECT * FROM timeline
+            WHERE (:since IS NULL OR timeline_date(created_at)>=:since)
+              AND (:until IS NULL OR timeline_date(created_at)<:until)
+        ), expression_order AS (
+            SELECT trigger_ref, current_expression, ROW_NUMBER() OVER (
+                PARTITION BY trigger_ref ORDER BY timeline_instant(created_at) DESC, id DESC
+            ) AS rank FROM inner_states
+            WHERE character_id=:cid AND trigger_ref IN (SELECT trigger_ref FROM in_range)
+        )
+        SELECT t.*, a.kind, a.topic, a.summary, a.sources_json, n.text AS note_text,
+               m.text AS monologue_text, s.current_expression
+        FROM in_range t
+        LEFT JOIN activities a ON a.id=t.activity_id
+        LEFT JOIN note_entries n ON n.id=t.note_id
+        LEFT JOIN monologues m ON m.id=t.monologue_id
+        LEFT JOIN expression_order s ON s.trigger_ref=t.trigger_ref AND s.rank=1
+        ORDER BY timeline_instant(t.created_at) DESC, t.id DESC
+    """, {'cid': cid, 'show': include_monologues, 'since': since, 'until': until})
+
+    result = []
+    for row in rows:
+        at = clock.parse(row['created_at'])
+        expression = row['current_expression']
+        kind, text, card = row['kind'], row['monologue_text'], None
+        if row['activity_id'] is not None:
+            source, id_prefix = 'activity', 'activity'
+            note = json.loads(row['note_text']) if row['note_text'] else {}
+            summary = note.get('summary') or row['summary']
+            if text is None:
+                text = note.get('impression') or summary
+            if kind in _TIMELINE_CARD_KINDS:
+                sources = json.loads(row['sources_json'])
+                title = reading_title(s for s in sources if not s.get('internal')) if kind == 'read_book' else None
+                card = {'title': title or note.get('title') or row['topic'], 'summary': summary,
+                        'sources': _source_titles(sources), 'in_world': kind == 'world_activity'}
+        else:
+            prefix, separator, _ = row['trigger_ref'].partition(':')
+            source = {'memory_job': 'conversation', 'gap': 'gap'}.get(prefix, 'monologue') if separator else 'monologue'
+            id_prefix = 'monologue'
+        result.append({'id': f"{id_prefix}:{row['id']}", 'source': source, 'kind': kind,
+                       'created_at': row['created_at'], 'date': at.date().isoformat(), 'time': at.strftime('%H:%M'),
+                       'expression': expression if expression in EXPRESSIONS else 'neutral', 'text': text, 'card': card})
     return result
 
 
@@ -264,25 +387,34 @@ def is_new(value):
 def public_note(pipeline):
     from cbs.web.knowing_api import knowing_note
     store, cid = pipeline.store, pipeline.config.character.id
+    show_monologue = pipeline.config.inner.show_monologue
     with store.connect() as db:
+        # Keep the week counts and corresponding entries on the same read snapshot.
+        db.execute('BEGIN')
         past = [r[0] for r in db.execute("SELECT text FROM note_entries WHERE character_id=? AND kind='past' ORDER BY id", (cid,))]
+        monologue = db.execute('SELECT text FROM monologues WHERE character_id=? ORDER BY id DESC LIMIT 1',
+                               (cid,)).fetchone() if show_monologue else None
+        timeline_archive = _timeline_weeks(db, cid, show_monologue)
+        preload_weeks = timeline_archive[:_TIMELINE_PRELOAD_WEEKS]
+        timeline = _timeline_entries(db, cid, show_monologue, since=preload_weeks[-1]['week_start']) if preload_weeks else []
     states = {s["secret_id"]: s for s in store.list_secrets(cid)}
-    monologues = store.list_monologues(cid) if pipeline.config.inner.show_monologue else []
     from cbs.days import calendar_days
     nearby = [d for d in calendar_days(store, cid, pipeline.config.days) if d['in_days'] <= pipeline.config.days.nearby_days]
     from cbs.note_scenes import read_note
     forming, traits = read_note(store, pipeline.character)
     weeks = activity_weeks(store, cid)
     return {'nearby_days': nearby, "name": pipeline.character.model.display_name, 'knowing': knowing_note(pipeline),
+        'life_details': [{k: d[k] for k in ('id', 'content', 'provenance')} for d in store.life_details(cid)],
         **note_header(store, cid),
         'diaries': diaries(store, cid),
         'self_forming': forming, 'self_traits': traits,
-        "today_haru": monologues[-1]['text'] if monologues else None,
+        "today_haru": monologue['text'] if monologue else None,
         "now_summary": (store.now_summary(cid) or {}).get("summary"),
         "interests": [{"topic": i["topic"], "kind": i["kind"], "detail": i["detail"], "new": is_new(i["first_seen"])}
             for i in store.list_interests(cid) if i["status"] == "established"],
         "activity_weeks": weeks,
         "activities": activity_notes(store, cid, since=weeks[min(3, len(weeks)-1)]['week_start']) if weeks else [],
+        'timeline_weeks': timeline_archive, 'timeline': timeline,
         "books": [{k: b[k] for k in ('title', 'author', 'read_count', 'chunk_count', 'finished_at')} for b in store.list_books(cid)],
         "past": past, "has_undisclosed_past": any(states.get(s.id, {}).get("disclosed_level", 0) < 3
             for s in pipeline.character.reveal.secrets)}

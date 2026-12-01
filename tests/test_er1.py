@@ -60,6 +60,24 @@ CASES = [
     *[('gemini', code, {}, 'auth') for code in (401, 403)],
     *[('gemini', code, {}, 'busy') for code in (500, 503)],
     *[(provider, 404, {}, 'unknown') for provider in ('openrouter', 'openai', 'anthropic', 'gemini', 'local')],
+    ('openai', 404, {'code': 'model_not_found'}, 'model'),
+    ('openai', 404, {'message': 'model_not_found ' + PRIVATE}, 'unknown'),
+    ('openai', 400, {}, 'unknown'),
+    ('anthropic', 404, {'type': 'not_found_error', 'message': 'model: claude-old ' + PRIVATE}, 'model'),
+    ('anthropic', 404, {'type': 'not_found_error', 'message': 'resource: claude-old ' + PRIVATE}, 'unknown'),
+    ('anthropic', 404, {'message': 'model: claude-old ' + PRIVATE}, 'unknown'),
+    ('anthropic', 400, {'type': 'not_found_error', 'message': 'model: claude-old ' + PRIVATE}, 'unknown'),
+    ('gemini', 404, {'status': 'NOT_FOUND', 'message': 'models/gemini-old is not found ' + PRIVATE}, 'model'),
+    ('gemini', 404, {'status': 'NOT_FOUND'}, 'unknown'),
+    ('gemini', 404, {'message': 'models/gemini-old is not found ' + PRIVATE}, 'unknown'),
+    ('gemini', 400, {'status': 'NOT_FOUND', 'message': 'models/gemini-old is not found ' + PRIVATE}, 'unknown'),
+    ('openrouter', 400, {'message': 'old is not a valid model ID. ' + PRIVATE}, 'model'),
+    ('openrouter', 400, {'message': 'No endpoints found for old. ' + PRIVATE}, 'unknown'),
+    ('openrouter', 404, {'message': 'No endpoints found for old. ' + PRIVATE}, 'model'),
+    ('openrouter', 404, {'message': 'No endpoints found matching your data policy (guardrail/privacy). ' + PRIVATE}, 'unknown'),
+    *[('openrouter', 404, {'message': f'No endpoints found for old under {marker}. ' + PRIVATE}, 'unknown')
+      for marker in ('data policy', 'guardrail', 'privacy')],
+    ('local', 404, {'code': 'model_not_found', 'message': 'No endpoints found. ' + PRIVATE}, 'unknown'),
 ]
 
 
@@ -93,6 +111,16 @@ def test_provider_classification_and_safe_trace(provider, status, detail, kind):
     assert (error.kind, error.provider, error.status_code) == (kind, provider, status)
     assert error.trace['error_kind'] == kind
     public = str(error) + json.dumps(error.trace) + json.dumps(failure_notice(error, 'ソラ'))
+    assert 'PRIVATE_' not in public and 'private.invalid' not in public
+
+
+@pytest.mark.parametrize('provider', ['openrouter', 'openai', 'anthropic', 'gemini', 'local'])
+def test_empty_404_stays_unknown(provider):
+    request = httpx.Request('POST', 'https://private.invalid/?key_id=PRIVATE_ID')
+    response = httpx.Response(404, request=request)
+    error = provider_error(httpx.HTTPStatusError(PRIVATE, request=request, response=response), provider)
+    assert error.metadata() == {'error_kind': 'unknown', 'provider': provider, 'status_code': 404}
+    public = str(error) + json.dumps(error.trace) + json.dumps(failure_notice(error))
     assert 'PRIVATE_' not in public and 'private.invalid' not in public
 
 

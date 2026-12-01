@@ -3,6 +3,7 @@ import {researchSettings} from './research.js';
 import {api,node,field,select,action,card,partnerId,face,displayDefaults,shell,icon} from './ui.js';
 import {preference,remember,applyTheme,applyAccent,accents} from './theme.js';
 import {requestSettings} from './requests.js';
+import {existenceSettings} from './existence.js';
 import {daysSettings} from './days.js';
 import {aiQuestionChoices,openStyleChoices} from './setting-choices.js';
 import {settingsNavigation} from './settings-navigation.js';
@@ -22,8 +23,8 @@ const help=(host,text)=>host.append(node('p',text,'small muted'));
 const link=(host,text,href)=>{const a=node('a',text.replace(/ ›$/,''),'btn settings-flow');a.href=href;a.append(icon('right'));host.append(a);return a;};
 const details=(host,title)=>{const d=node('details',undefined,'set');d.append(node('summary',title));host.append(d);return d;};
 function toggle(host,title,value,change){const l=node('label',undefined,'switch'),e=node('input');e.type='checkbox';e.checked=!!value;e.onchange=()=>change?.(e.checked);l.append(e,node('span',title));host.append(l);return e;}
-export async function settingsShelves(parent,name){
-  const cfg=await api('/api/settings'),navigation=settingsNavigation(),active=settingsRoute(location.hash),form=node('form',undefined,'settings-layout'),tabs=node('div',undefined,'settings-tabs partner-tabs settings-shelves'),body=node('div',undefined,'set settings-content');form.noValidate=true;form.onsubmit=e=>e.preventDefault();parent.append(form);form.append(tabs,body);tabs.setAttribute('role','tablist');tabs.setAttribute('aria-label','設定の種類');
+export async function settingsShelves(parent,name,savedSettings){
+  const cfg=savedSettings??await api('/api/settings'),navigation=settingsNavigation(),active=settingsRoute(location.hash),form=node('form',undefined,'settings-layout'),tabs=node('div',undefined,'settings-tabs partner-tabs settings-shelves'),body=node('div',undefined,'set settings-content');form.noValidate=true;form.onsubmit=e=>e.preventDefault();parent.append(form);form.append(tabs,body);tabs.setAttribute('role','tablist');tabs.setAttribute('aria-label','設定の種類');
   async function move(key){if(key===active)return;if(!await navigation.leave())return;history.pushState(null,'',`#settings${key?'/'+key:''}`);parent.replaceChildren();await settingsShelves(parent,name);document.getElementById(`settings-tab-${key||'now'}`)?.focus();}
   const buttons=[];
   for(const [key,title]of shelves){if(key==='relationship'||key==='screen'){const rule=node('span',undefined,'shelf-divider');rule.setAttribute('role','separator');tabs.append(rule);}const b=action(tabs,title,()=>move(key));b.id=`settings-tab-${key||'now'}`;b.setAttribute('role','tab');b.setAttribute('aria-controls','settings-content');b.setAttribute('aria-selected',String(key===active));b.tabIndex=key===active?0:-1;buttons.push(b);b.onkeydown=e=>{if(!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End'].includes(e.key))return;e.preventDefault();const i=buttons.indexOf(b),next=e.key==='Home'?0:e.key==='End'?shelves.length-1:(i+(['ArrowRight','ArrowDown'].includes(e.key)?1:-1)+shelves.length)%shelves.length;void move(shelves[next][0]);};}
@@ -35,7 +36,26 @@ export async function settingsShelves(parent,name){
   const number=(host,title,value,min,max,part,step=1)=>{const e=field(host,title,value,()=>{});e.type='number';e.min=min;e.max=max;e.step=step;bind(e,()=>Number(e.value),part);return e;};
   let requests,days;
   if(active==='relationship'||active==='pace'){
-    if(active==='relationship'&&partnerId){const persona=await api('/api/persona');requests=await requestSettings(body,name,{extra:box=>{select(box,'「AI なの？」への答え方',aiQuestionChoices,persona.ai_question,v=>persona.ai_question=v);const options=Object.fromEntries(openStyleChoices(name).map(([v,l])=>[v,l])),legacy=!persona.open_style;if(legacy)options.legacy='迎えた時に質問ごとに選んだとおり';const e=select(box,'決めなかった場面',options,persona.open_style||'legacy',()=>{}),note=node('p','','small muted');e.dataset.transient='true';box.append(note);const paint=()=>note.textContent=[openStyleChoices(name).find(([v])=>v===e.value)?.[2],legacy&&e.value==='hinted'?'迎えた時に「任せる」を選んだ場面にはヒントがありません。':''].filter(Boolean).join('');paint();saveOnEdit(e,async v=>{const saved=await api('/api/persona',{...persona,open_style:v},'PUT');Object.assign(persona,saved);e.querySelector('option[value=legacy]')?.remove();paint();},{read:()=>e.value});},afterSave:()=>api('/api/persona',persona,'PUT')});}
+    if(active==='relationship'&&partnerId){
+      const persona=await api('/api/persona'),hasExistence=cfg.partner_existence_available===true;
+      let answer;
+      const paintAnswer=()=>{if(answer)answer.textContent='「AI なの？」への答え方 · '+aiQuestionChoices[persona.ai_question];};
+      requests=await requestSettings(body,name,{extra:box=>{
+        if(hasExistence){answer=node('p','','small muted');box.append(answer);paintAnswer();}
+        else select(box,'「AI なの？」への答え方',aiQuestionChoices,persona.ai_question,v=>persona.ai_question=v);
+        const options=Object.fromEntries(openStyleChoices(name).map(([v,l])=>[v,l])),legacy=!persona.open_style;
+        if(legacy)options.legacy='迎えた時に質問ごとに選んだとおり';
+        const e=select(box,'決めなかった場面',options,persona.open_style||'legacy',()=>{}),note=node('p','','small muted');
+        e.dataset.transient='true';box.append(note);
+        const paint=()=>note.textContent=[openStyleChoices(name).find(([v])=>v===e.value)?.[2],legacy&&e.value==='hinted'?'迎えた時に「任せる」を選んだ場面にはヒントがありません。':''].filter(Boolean).join('');
+        paint();
+        saveOnEdit(e,async v=>{
+          const saved=await api('/api/persona',{...persona,open_style:v},'PUT');
+          Object.assign(persona,saved);e.querySelector('option[value=legacy]')?.remove();paint();
+        },{read:()=>e.value});
+      },afterSave:hasExistence?undefined:()=>api('/api/persona',persona,'PUT')});
+      if(hasExistence)await existenceSettings(body,{onChanged:state=>{persona.ai_question=state.ai_question;paintAnswer();}});
+    }
     if(active==='relationship'){
       if(partnerId&&cfg.days?.has_habits!==undefined)days=await daysSettings(body,name,{habitsParent:node('div')});
       if(partnerId){const unanswered=await api(`/api/characters/${encodeURIComponent(partnerId)}/augment`);if(unanswered.questions.length){const q=card(body,'まだ答えていない質問');help(q,`迎えた時に答えなかった、${name}の性格や過去の場面についての質問です。答えると${name}の人となりに加わります。`);link(q,'追加の質問に答える',`/wizard?augment=${encodeURIComponent(partnerId)}`);}}
@@ -50,8 +70,14 @@ export async function settingsShelves(parent,name){
       const sound=node('section',undefined,'set');if(isResident()){sound.append(node('h4','知らせる音'));greeting.append(sound);}
       const own=card(body,'自分の時間'),freq=choose(own,'自主活動の頻度',[['.5','30分ごと'],['1','1時間ごと'],['2','2時間ごと'],['4','4時間ごと'],['8','8時間ごと'],['off','しない']],a.inner_life?String(a.inner_life_interval_hours).replace('0.5','.5'):'off',v=>({autonomy:{inner_life:v!=='off',...(v!=='off'?{inner_life_interval_hours:Number(v)}:{})}}));
       help(own,`アプリが動いている間、この間隔で、自分の時間に何をするかを${name}が考えます。「しない」にすると、下のどれも行いません。`);
+      const life=node('fieldset',undefined,'set');own.append(life);life.setAttribute('aria-label','暮らしの時間');
+      const daily=a.daily_life||{enabled:true,hours:[12,18,22],reflection:true},schedules={1:[22],2:[12,22],3:[12,18,22],4:[9,12,18,22],5:[9,12,15,18,22]};
+      const events=toggle(life,'暮らしの出来事',daily.enabled),eventCount=choose(life,'暮らしの出来事の1日の回数',{'1':'1回','2':'2回','3':'3回','4':'4回','5':'5回'},daily.hours.length,v=>({autonomy:{daily_life:{hours:schedules[v]}}}));
+      const paintLife=()=>{eventCount.disabled=!events.checked;};events.addEventListener('change',paintLife);paintLife();bind(events,()=>events.checked,v=>({autonomy:{daily_life:{enabled:v}}}));
+      const reflection=toggle(life,'考え事の時間',daily.reflection);bind(reflection,()=>reflection.checked,v=>({autonomy:{daily_life:{reflection:v}}}));
+      help(life,'暮らしの出来事は、昼ごろ・夕方・夜など、1日の決まった時刻に残します。考え事は最後の出来事のあとに1回。下の活動の回数とは別に数えます。');
       const things=node('fieldset',undefined,'set activity-list');things.append(node('h4','すること'));things.setAttribute('aria-label','すること');own.append(things);help(things,'オンのものの中から、その時の気持ちで一つ選びます。調べたことや読んだものの話を、会話でしてくることがあります。');
-      const limits=details(own,'回数の上限と対象'),grid=node('div',undefined,'settings-limit-grid');limits.append(grid);number(grid,'活動全体の1日の上限',a.activities_daily_max??6,0,100,v=>({autonomy:{activities_daily_max:v}}));
+      const limits=details(own,'回数の上限と対象'),grid=node('div',undefined,'settings-limit-grid');limits.append(grid);number(grid,'情報の活動の1日の上限',a.activities_daily_max??6,0,100,v=>({autonomy:{activities_daily_max:v}}));
       const status=cfg.autonomy_status;if(status&&!status.real_world)help(things,`${name}の世界は${status.world_activity?'現実と違う':'連絡の取り方が C の'}ため、調べ物・サイト・本・動画・Wikipedia・買い物は行わず、${status.world_activity?'世界の中で過ごします。':'世界の設定に沿って過ごします。'}`);
       let videoMinutes=a.tools?.watch_video?.max_minutes??20;const paints=[];
       for(const [tool,title,description,short]of [['research','調べ物をする','気になったことをウェブで調べる','調べ物'],['read_source','登録したサイトの記事を読む','下の「よく読むサイト」から選んで読む','サイトの記事'],['read_book','本を読む','青空文庫の本を少しずつ読み進める','本'],['watch_video','動画を観る','よく読むサイトの YouTube チャンネルと、調べ物で見つけた動画から1本観る','動画（本）'],['world_activity','世界の中で過ごす',`${name}の暮らす世界で、日常の用事や出来事を過ごす`,'世界の中で過ごす'],['read_wikipedia','Wikipedia を読む','ウェブで調べられない時の代わり','Wikipedia'],['browse_shopping','買い物の検索結果を眺める','眺めて感想を残すだけ。購入やログインはしない。','買い物の検索']]){
@@ -60,7 +86,7 @@ export async function settingsShelves(parent,name){
         const paint=()=>limit.textContent=availability?.state==='unavailable'?'今は使えません':e.checked?`1日 ${count.value}${tool==='watch_video'?`本・${videoMinutes}分`:'回'}まで`:'オフ';paints.push(paint);e.onchange=paint;count.addEventListener('input',paint);paint();bind(e,()=>e.checked,v=>({autonomy:{tools:{[tool]:{enabled:v}},...(tool==='research'?{research:v}:{})}}));
       }
       help(things,'したことと感想は、ノートの「最近のこと」に残ります。');const videoLength=number(grid,'動画1本の長さ（分）',videoMinutes,1,120,v=>({autonomy:{tools:{watch_video:{max_minutes:v}}}}));videoLength.addEventListener('input',()=>{videoMinutes=Number(videoLength.value);for(const paint of paints)paint();});const domains=field(limits,'買い物の検索で見るサイト（カンマ区切り）',(a.tools?.browse_shopping?.domains||[]).join(', '),()=>{});bind(domains,()=>domains.value.split(',').map(s=>s.trim()).filter(Boolean),v=>({autonomy:{tools:{browse_shopping:{domains:v}}}}));help(limits,'それぞれの上限の合計が全体の上限を超えても、全体の上限で止まります。');
-      const collapsed=node('p',undefined,'small muted activity-collapsed');own.insertBefore(collapsed,things);const enable=()=>{things.disabled=freq.value==='off';things.hidden=limits.hidden=things.disabled;limits.inert=things.disabled;collapsed.hidden=!things.disabled;collapsed.textContent=`すること ${things.querySelectorAll('.activity-row').length}件（オン ${[...things.querySelectorAll('input[type=checkbox]')].filter(e=>e.checked).length}件） · 頻度を選ぶと、ここで選べます`;};freq.addEventListener('change',enable);enable();await sourceSettings(body);
+      const collapsed=node('p',undefined,'small muted activity-collapsed');own.insertBefore(collapsed,things);const enable=()=>{life.disabled=freq.value==='off';things.disabled=freq.value==='off';things.hidden=limits.hidden=things.disabled;limits.inert=things.disabled;collapsed.hidden=!things.disabled;collapsed.textContent=`すること ${things.querySelectorAll('.activity-row').length}件（オン ${[...things.querySelectorAll('input[type=checkbox]')].filter(e=>e.checked).length}件） · 頻度を選ぶと、ここで選べます`;};freq.addEventListener('change',enable);enable();await sourceSettings(body);
       if(isResident())await residentControls(node('div'),{notifications:sound,conversation:node('div'),autosave:true});
     }
     const guarded=active==='relationship'?[requests,days].filter(Boolean):[days?.habits].filter(Boolean),snap=box=>box.dirty?String(box.dirty()):JSON.stringify([...box.querySelectorAll('input,textarea,select')].map(e=>e.type==='checkbox'?e.checked:e.value)),baselines=new Map(guarded.map(box=>[box,snap(box)]));
@@ -77,6 +103,13 @@ export async function settingsShelves(parent,name){
   }
   if(active==='ai'){
     const box=card(body,'使う AI'),status=node('p','','status');status.setAttribute('role','status');box.append(status);if(cfg.reindex_required)action(box,'記憶の索引を作り直す',()=>reindexAI(text=>status.textContent=text));for(const warning of cfg.warnings||[])box.append(node('p',warning,'warn'));
+    unavailableModelWarnings(box,cfg.unavailable_models||[],async part=>{
+      const updated=await put(part);
+      if(form.parentNode===parent&&settingsRoute(location.hash)==='ai'){
+        parent.replaceChildren();
+        await settingsShelves(parent,name,updated);
+      }
+    });
     const connection=node('div',undefined,'settings-value-row');connection.append(node('span','つなぎ方','muted'),node('span',connectionLabel(cfg),'settings-value'));box.append(connection);
     if(cfg.llm.mode==='simple'){const current=cfg.simple?.actor||cfg.models.actor,candidates=cfg.model_candidates?.actor||[],options=candidates.filter(c=>c.status==='passed').map(c=>[c.model,`${c.label} — ${c.model.replace(/^openrouter\//,'')}`]);const model=select(box,'会話のモデル',[...options,['custom','一覧にないモデル名']],options.some(([id])=>id===current)?current:'custom',()=>{}),custom=field(box,'一覧にないモデル名',current.replace(/^openrouter\//,''),()=>{});custom.maxLength=245;custom.required=true;custom.parentElement.hidden=model.value!=='custom';model.onchange=()=>custom.parentElement.hidden=model.value!=='custom';saveOnEdit(model,v=>v==='custom'?false:put({simple:{actor:v}}));bind(custom,()=>`openrouter/${custom.value.trim().replace(/^openrouter\//,'')}`,v=>({simple:{actor:v}}));const compare=details(box,'候補の比較と料金の目安'),table=node('table');const head=node('tr');for(const t of ['候補','説明','料金の目安（入力 / 出力）','確認'])head.append(node('th',t));table.append(head);for(const c of candidates){const row=node('tr');for(const t of [c.model,c.description,`$${c.input_usd} / $${c.output_usd}`,c.status==='failed'?'検証で問題あり・選択対象外':'確認済み'])row.append(node('td',t));table.append(row);}const wrapper=node('div',undefined,'model-candidates');wrapper.append(table);compare.append(wrapper);help(compare,'料金は100万トークンあたりの参考値です。実際の料金は OpenRouter で確認してください。一覧にないモデルは動作未確認です。');}else {help(box,`会話のモデル · ${cfg.models.actor}`);help(box,'詳細設定では「AI のつなぎ方を変える」で変えます。');}
     help(box,`場面の読み取り: ${cfg.models.decision||'返事の確認と同じ AI'}`);link(box,'AI のつなぎ方を変える ›','/wizard?ai=1');help(box,'会社・キー・役ごとのモデル・会話を保存しない提供元は、この手順で選び直し、つながるか確かめてから保存します。');await costSettings(body,cfg,structuredClone(cfg),body,{autosave:true});body.append(node('p','返事を出す前に別の AI が、作り話・食い違い・踏み込みすぎを確かめています（常に有効）。','settings-note small muted'));
@@ -90,8 +123,50 @@ export async function settingsShelves(parent,name){
   if(active==='relationship'){const target=document.getElementById(/days/.test(location.hash)?'partner-days':'partner-requests');target?.focus({preventScroll:true});target?.scrollIntoView?.({block:'start'});}
 }
 
+function unavailableModelWarnings(parent,failures,save){
+  const recoveryButtons=[];
+  function recoveryAction(host,label,part){
+    recoveryButtons.push(action(host,label,async()=>{
+      for(const button of recoveryButtons)button.disabled=true;
+      try{await save(part);}
+      finally{for(const button of recoveryButtons)button.disabled=false;}
+    }));
+  }
+  for(const failure of failures){
+    const warning=node('div',undefined,'warn set');
+    warning.append(node('strong',`${failure.role_labels.join('・')} · ${failure.model}`),node('p',failure.message));
+    if(failure.embedding_reindex_note){
+      warning.append(node('p','記憶の検索が止まっています。別のモデルに変えると記憶の索引の作り直しが必要です。'));
+    }
+    parent.append(warning);
+    if(failure.action_kind==='reset_simple_defaults'){
+      recoveryAction(warning,'おすすめの組み合わせに戻す',{simple:{judge:null}});
+    }else if(failure.action_kind==='update_or_wizard'){
+      warning.append(node('p','アプリの更新で直る場合があります。すぐ変えるには詳細設定から別のモデルを選んでください。'));
+      link(warning,'AI のつなぎ方を変える ›','/wizard?ai=1');
+    }else{
+      let suggestions=failure.suggestions;
+      if(failure.action_kind==='switch_simple_actor'){
+        const buttons=node('div',undefined,'row');
+        for(const candidate of suggestions.filter(c=>c.model.startsWith('openrouter/'))){
+          recoveryAction(buttons,`${candidate.label} に切り替える`,{simple:{actor:candidate.model}});
+        }
+        if(buttons.childNodes.length)warning.append(buttons);
+        suggestions=suggestions.filter(c=>!c.model.startsWith('openrouter/'));
+        if(!suggestions.length&&buttons.childNodes.length)continue;
+      }
+      if(suggestions.length)warning.append(node('p','近い候補: '+suggestions.map(c=>c.label).join('、')));
+      link(warning,'AI のつなぎ方を変える ›','/wizard?ai=1');
+    }
+  }
+}
+
 async function sourceSettings(parent){const box=card(parent,'よく読むサイト');help(box,'記事を読みに行くサイト・ブログ・YouTube チャンネルです。新しい記事は1日1回まで確かめます。');const list=node('div',undefined,'set');box.append(list);let sources=await api('/api/sources');function render(){list.replaceChildren();for(const source of sources){const row=node('div',undefined,'srow settings-source-row');list.append(row);const info=node('div',undefined,'settings-source-info'),controls=node('div',undefined,'row');row.append(info,controls);info.append(node('p',source.title),node('p',source.url,'small muted'));if(source.kind==='index')help(info,'記事の一覧として新着を確かめます');if(source.kind==='page'&&source.structure_checked&&!source.error)row.append(node('p','このページからは新しい記事を見つけられません。記事が一覧で並んでいるページや、RSS のあるページを登録すると、新しい記事を読めるようになります。','small muted settings-source-note'));const e=toggle(controls,'このサイトを読む',source.enabled);saveOnEdit(e,v=>api(`/api/sources/${source.id}`,{enabled:v},'PATCH'));if(source.error){row.append(node('p',source.error,'warn'));action(row,'もう一度確かめる',async()=>{await api(`/api/sources/${source.id}/test`,{});sources=await api('/api/sources');render();});}action(controls,'外す',async()=>{await api(`/api/sources/${source.id}`,{},'DELETE');sources=sources.filter(s=>s!==source);render();}).classList.add('quiet');}}render();const url=field(box,'サイトの URL','',()=>{});url.type='url';url.maxLength=2048;action(box,'サイトを追加する',async()=>{if(!url.value.trim()||!url.reportValidity())return;sources.push(await api('/api/sources',{url:url.value.trim()}));url.value='';render();});}
 
-async function overview(parent,cfg,name){const voice=partnerId&&cfg.tts?await api('/api/voice'):null;const problems=[];if(voice?.warning)problems.push(['声の準備に失敗しました',voice.warning.replace(/^声の準備に失敗しました。/,''),'look','声']);if(!cfg.stt_status?.enabled)problems.push(['声で入力が使えません',cfg.stt_status?.reason||'声で入力が使えません','screen','声で入力']);if(cfg.backup_status?.auto_error)problems.push(['この PC のバックアップに失敗しました',backupError(cfg.backup_status.auto_error).replace(/^バックアップに失敗しました。/,''),'data','バックアップ']);if(cfg.backup_status?.scheduled_error)problems.push(['別の場所へのバックアップに失敗しました',backupError(cfg.backup_status.scheduled_error).replace(/^バックアップに失敗しました。/,''),'data','バックアップ']);if(!cfg.backup?.frequency||cfg.backup.frequency==='off')problems.push(['別の場所へのバックアップはまだ設定していません','別の場所へのバックアップはまだ設定していません','data','バックアップ']);if(cfg.reindex_required)problems.push(['記憶の索引の作り直しが必要','記憶の索引の作り直しが必要','ai','AI']);if(cfg.costs?.monthly_guide_usd&&cfg.cost_summary?.month.usd>cfg.costs.monthly_guide_usd)problems.push(['月の目安額を超えました','月の目安額を超えました','ai','今月の費用']);if(problems.length){const issues=card(parent,'確かめてほしいこと');issues.classList.add('settings-issues');for(const [title,reason,target]of problems){const entry=node('a',undefined,'settings-overview-row warn');entry.href=`#settings/${target}`;const text=node('span',undefined,'settings-issue-text');text.append(node('span',title,'settings-issue-title'));if(reason&&reason!==title)text.append(node('span',reason,'settings-issue-detail'));entry.append(text,icon('right'));issues.append(entry);}}const model=cfg.llm.mode==='simple'?cfg.simple?.actor||cfg.models.actor:cfg.models.actor,partner=card(parent,name),app=card(parent,'アプリ'),row=(host,title,value,target,attention=false)=>{const a=node('a',undefined,'settings-overview-row');a.href=`#settings/${target}`;const text=node('span',value,'settings-value');if(attention){text.classList.add('settings-problem');text.prepend(icon('warning'));}a.append(node('span',title,'settings-label'),text,icon('right'));host.append(a);};const requests=partnerId?await api('/api/partner/requests'):null,days=partnerId&&cfg.days?.has_habits!==undefined?await api('/api/partner/days'):null,a=cfg.autonomy,freq={many:'多め',normal:'ふつう',reserved:'控えめ'},hour=v=>String(v).padStart(2,'0')+':00';row(partner,'話し方',`一人称「${requests?.fields.first_person||''}」・呼び方「${requests?.fields.second_person||''}」・お願い ${requests?.lines.length||0}件`,'relationship');row(partner,'大切な日',days?.days.length?`誕生日・記念日 ${days.days.length}件`:'なし','relationship?focus=days');row(partner,'話しかけ',a.opening==='off'?'オフ':`${freq[a.opening]}・静かな時間 ${hour(a.quiet_start_hour)}〜${hour(a.quiet_end_hour)}`,'pace');row(partner,'自分の時間',(a.inner_life?`${a.inner_life_interval_hours===.5?'30分':a.inner_life_interval_hours+'時間'}ごと・${Object.entries(a.tools||{}).filter(([k,v])=>v.enabled&&(k!=='research'||a.research)).length}種類`:'しない')+unavailableNote(cfg),'pace');row(partner,'声',(cfg.tts?.enabled?`使う${cfg.tts.autoplay?'・新しい返答を読み上げる':''}`:'使わない')+(voice?.warning?' · 準備に失敗':''),'look',!!voice?.warning);row(app,'画面',`${{system:'端末に合わせる',light:'ライト',dark:'ダーク'}[preference('theme','system')]}・${accents[document.documentElement.dataset.accent]?.[0]||''}`,'screen');row(app,'声で入力',cfg.stt_status?.enabled?(cfg.stt?.auto_send?'自動で送る':'確かめてから送る'):cfg.stt_status?.reason||'使えません','screen',!cfg.stt_status?.enabled);row(app,'AI',`${cfg.llm.mode==='simple'?'かんたん（OpenRouter）':connectionLabel(cfg)} · ${(cfg.model_candidates?.actor||[]).find(c=>c.model===model)?.label||model.replace(/^openrouter\//,'')}`,'ai');row(app,'今月の費用',`$${Number(cfg.cost_summary?.month.usd||0).toFixed(2)} · ${cfg.costs?.monthly_guide_usd?`目安額 $${cfg.costs.monthly_guide_usd}`:'目安額なし'}`,'ai');row(app,'バックアップ',`この PC: ${cfg.backup_status?.auto_error?'失敗':cfg.backup_status?.auto_success?new Date(cfg.backup_status.auto_success).toLocaleString('ja-JP'):'まだありません'} · 別の場所: ${cfg.backup_status?.scheduled_error?'失敗':{daily:'毎日',weekly:'毎週'}[cfg.backup?.frequency]||'未設定'}`,'data',!!cfg.backup_status?.auto_error||!!cfg.backup_status?.scheduled_error||!cfg.backup?.frequency||cfg.backup.frequency==='off');}
+async function overview(parent,cfg,name){const voice=partnerId&&cfg.tts?await api('/api/voice'):null;const problems=[];
+  for(const failure of cfg.unavailable_models||[]){
+    problems.push([`${failure.role_labels.join('・')}のモデルを確認してください`,failure.message,'ai']);
+  }
+  if(voice?.warning)problems.push(['声の準備に失敗しました',voice.warning.replace(/^声の準備に失敗しました。/,''),'look','声']);if(!cfg.stt_status?.enabled)problems.push(['声で入力が使えません',cfg.stt_status?.reason||'声で入力が使えません','screen','声で入力']);if(cfg.backup_status?.auto_error)problems.push(['この PC のバックアップに失敗しました',backupError(cfg.backup_status.auto_error).replace(/^バックアップに失敗しました。/,''),'data','バックアップ']);if(cfg.backup_status?.scheduled_error)problems.push(['別の場所へのバックアップに失敗しました',backupError(cfg.backup_status.scheduled_error).replace(/^バックアップに失敗しました。/,''),'data','バックアップ']);if(!cfg.backup?.frequency||cfg.backup.frequency==='off')problems.push(['別の場所へのバックアップはまだ設定していません','別の場所へのバックアップはまだ設定していません','data','バックアップ']);if(cfg.reindex_required)problems.push(['記憶の索引の作り直しが必要','記憶の索引の作り直しが必要','ai','AI']);if(cfg.costs?.monthly_guide_usd&&cfg.cost_summary?.month.usd>cfg.costs.monthly_guide_usd)problems.push(['月の目安額を超えました','月の目安額を超えました','ai','今月の費用']);if(problems.length){const issues=card(parent,'確かめてほしいこと');issues.classList.add('settings-issues');for(const [title,reason,target]of problems){const entry=node('a',undefined,'settings-overview-row warn');entry.href=`#settings/${target}`;const text=node('span',undefined,'settings-issue-text');text.append(node('span',title,'settings-issue-title'));if(reason&&reason!==title)text.append(node('span',reason,'settings-issue-detail'));entry.append(text,icon('right'));issues.append(entry);}}const model=cfg.llm.mode==='simple'?cfg.simple?.actor||cfg.models.actor:cfg.models.actor,partner=card(parent,name),app=card(parent,'アプリ'),row=(host,title,value,target,attention=false)=>{const a=node('a',undefined,'settings-overview-row');a.href=`#settings/${target}`;const text=node('span',value,'settings-value');if(attention){text.classList.add('settings-problem');text.prepend(icon('warning'));}a.append(node('span',title,'settings-label'),text,icon('right'));host.append(a);};const requests=partnerId?await api('/api/partner/requests'):null,days=partnerId&&cfg.days?.has_habits!==undefined?await api('/api/partner/days'):null,a=cfg.autonomy,freq={many:'多め',normal:'ふつう',reserved:'控えめ'},hour=v=>String(v).padStart(2,'0')+':00';row(partner,'話し方',`一人称「${requests?.fields.first_person||''}」・呼び方「${requests?.fields.second_person||''}」・お願い ${requests?.lines.length||0}件`,'relationship');row(partner,'大切な日',days?.days.length?`誕生日・記念日 ${days.days.length}件`:'なし','relationship?focus=days');row(partner,'話しかけ',a.opening==='off'?'オフ':`${freq[a.opening]}・静かな時間 ${hour(a.quiet_start_hour)}〜${hour(a.quiet_end_hour)}`,'pace');row(partner,'自分の時間',(a.inner_life?`${a.inner_life_interval_hours===.5?'30分':a.inner_life_interval_hours+'時間'}ごと・${Object.entries(a.tools||{}).filter(([k,v])=>v.enabled&&(k!=='research'||a.research)).length}種類`:'しない')+unavailableNote(cfg),'pace');row(partner,'声',(cfg.tts?.enabled?`使う${cfg.tts.autoplay?'・新しい返答を読み上げる':''}`:'使わない')+(voice?.warning?' · 準備に失敗':''),'look',!!voice?.warning);row(app,'画面',`${{system:'端末に合わせる',light:'ライト',dark:'ダーク'}[preference('theme','system')]}・${accents[document.documentElement.dataset.accent]?.[0]||''}`,'screen');row(app,'声で入力',cfg.stt_status?.enabled?(cfg.stt?.auto_send?'自動で送る':'確かめてから送る'):cfg.stt_status?.reason||'使えません','screen',!cfg.stt_status?.enabled);row(app,'AI',`${cfg.llm.mode==='simple'?'かんたん（OpenRouter）':connectionLabel(cfg)} · ${(cfg.model_candidates?.actor||[]).find(c=>c.model===model)?.label||model.replace(/^openrouter\//,'')}`,'ai');row(app,'今月の費用',`$${Number(cfg.cost_summary?.month.usd||0).toFixed(2)} · ${cfg.costs?.monthly_guide_usd?`目安額 $${cfg.costs.monthly_guide_usd}`:'目安額なし'}`,'ai');row(app,'バックアップ',`この PC: ${cfg.backup_status?.auto_error?'失敗':cfg.backup_status?.auto_success?new Date(cfg.backup_status.auto_success).toLocaleString('ja-JP'):'まだありません'} · 別の場所: ${cfg.backup_status?.scheduled_error?'失敗':{daily:'毎日',weekly:'毎週'}[cfg.backup?.frequency]||'未設定'}`,'data',!!cfg.backup_status?.auto_error||!!cfg.backup_status?.scheduled_error||!cfg.backup?.frequency||cfg.backup.frequency==='off');}
 
 function unavailableNote(cfg){const n=Object.entries(cfg.autonomy_status?.tools||{}).filter(([k,v])=>v.state==='unavailable'&&cfg.autonomy.tools?.[k]?.enabled&&(k!=='research'||cfg.autonomy.research)).length;return n?`（今は使えないもの ${n}件）`:'';}

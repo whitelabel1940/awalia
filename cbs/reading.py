@@ -170,6 +170,26 @@ def feed_items(text, base):
     return (title[:500], items[:100])
 
 
+def book_candidates(books):
+    """Small projections for the existing embedding cap and Pre-Judge."""
+    return [{'ref': f"book:{b['id']}", **{k: b[k] for k in ('id', 'title', 'author', 'read_count', 'chunk_count')},
+             'last_impression': (b.get('read_impressions') or [''])[-1][:240]} for b in books]
+
+
+def reading_progress(books, judge):
+    selected = {u.ref for u in judge.memory_use if u.relevant_now == 'yes'}
+    finished = [b for b in books if b.get('finished_at')]
+    latest = max(finished, key=lambda b: (b['finished_at'], b['id']))['id'] if finished else None
+    result = []
+    for book in books:
+        item = {k: book[k] for k in ('title', 'author', 'read_count', 'chunk_count', 'started_at', 'finished_at')}
+        if (book['read_count'] < book['chunk_count'] or book['id'] == latest or
+                f"book:{book['id']}" in selected):
+            item['read_impressions'] = book.get('read_impressions', [])
+        result.append(item)
+    return result
+
+
 class ReadingStore:
     def list_sources(self, cid):
         with self.connect() as db:

@@ -1,6 +1,7 @@
 import {newsEntries,refreshNews,newsScreen} from './news.js';
-import {recentActivities} from './note-activities.js';
-import {partnerNote} from './partner-note.js';
+import {partnerTimeline} from './note-timeline.js';
+import {lifeDetails} from './note-life.js';
+import {focusNoteScene,partnerNote} from './partner-note.js';
 import {dayNotice} from './days.js';
 import {startShareNotice} from './share.js';
 import {microphone} from './stt.js';
@@ -8,7 +9,7 @@ import {showCostNotice, checkCostNotice} from './costs.js';
 import {showFailures, refreshFailures} from './failures.js';
 import {photoComposer, photoHistory, sendingPhotos} from './photos.js';
 import {requestNotice} from './requests.js';
-import {api, apiError, scoped, $, node, face, icon, chatBand, shell, report, partnerId, selectPartner, plainMarkdown, displayDefaults, replyBubbles, typingIndicator, waitingPresentation} from './ui.js';
+import {api, apiError, scoped, $, node, face, icon, chatBand, shell, report, partnerId, selectPartner, displayDefaults, replyBubbles, typingIndicator, waitingPresentation} from './ui.js';
 import {settingsScreen, connectionGate, settingsRoute} from './settings.js';
 import {leaveSettings,clearSettingsNavigation,settingsHash} from './settings-navigation.js';
 import {configureVoice, stopVoice, voiceButton, autoplayTurn} from './voice.js';
@@ -32,7 +33,7 @@ function separator(time) {
 }
 function formingNotice(article) {
   if(!notifyForming||!article||article.querySelector('.forming-notice'))return;
-  const line=node('p',`${partner.name}のことを、またひとつ知りました。 `,'small muted forming-notice'),link=node('a','ノートで見る');link.href='#note';line.append(link);article.lastElementChild.append(line);
+  const line=node('p',`${partner.name}のことを、またひとつ知りました。 `,'small muted forming-notice'),link=node('a','ノートで見る');link.href='#note/partner';line.append(link);article.lastElementChild.append(line);
 }
 function message(text,time,{user=false,expression='neutral',proactive=false,thinking=false,animate=false,turnId,autoplay=false,pending=false,selfForming=false,requestNotices=[],dayNotices=[],live=false}={}) {
   const article=node('article',undefined,`${user?'mine':'msg'}${thinking?' thinking':''}${animate?' arrive':''}`), body=node('div'), who=node('div',undefined,'who');
@@ -159,40 +160,73 @@ async function send(e) {
   }catch(error){ownWaiting.presentation.finish(reply);if(requestSequence===sendSequence)report(error);if(!reply){$('message').value=text;resizeMessage();sending?.remove();attachments.restore(taken);}}
   finally{void refreshFailures();if(reply)refreshShareInvite();if(waiting===ownWaiting){waiting=null;setBusy(false);}if(!reply){try{await loadConversation();if((location.hash||'#talk')==='#talk')renderHistory();}catch(error){report(error);}}scrollEnd();if(!$('composer').hidden)$('message').focus();}
 }
-async function noteScreen(parent) {
-  const note=await api('/api/note');
-  look=await api('/api/look');
+const NOTE_TIME_SUFFIX='の時間';
+const noteHashes=['#note','#note/partner','#note/diary','#note/user'];
+const noteSceneId=hash=>/^#note\/scene-(\d+)$/.exec(hash)?.[1];
+const noteTabIndex=hash=>hash.startsWith('#note/scene-')?1:Math.max(0,noteHashes.indexOf(hash));
+const noteTitles=name=>[`${name}${NOTE_TIME_SUFFIX}`,`${name}のこと`,'ふたりのこと','あなたのこと'];
+const noteSubtitles=name=>[`${name}がひとりで過ごした時間や、ふとこぼれたこと。`,
+  `${name||'あなたのパートナー'}を知っていく、ひとつの手帖。`,'話したことも、交わした言葉も、ふたりのあわいに。',`${name}が話しながら分かってきた、あなたのこと。`];
+
+async function noteScreen(parent,version) {
+  const [note,noteLook]=await Promise.all([api('/api/note'),api('/api/look')]);
+  if(version!==viewVersion)return;
+  look=noteLook;
   const tabs=node('div',undefined,'row note-tabs');tabs.setAttribute('role','tablist');tabs.setAttribute('aria-label','ノートの種類');const content=node('div',undefined,'set');content.id='notebook-panel';content.setAttribute('role','tabpanel');parent.append(tabs,content);
   const buttons=[],factView={public:5,private:5,privateOpen:false};
+  let active,timelinePage;
   async function show(which){
+    active=which;
     for(const [i,b]of buttons.entries()){b.setAttribute('aria-selected',String(i===which));b.tabIndex=i===which?0:-1;}
-    content.setAttribute('aria-labelledby',`notebook-tab-${which}`);const page=node('div',undefined,'set');content.replaceChildren(page);
-    $('heading').textContent=[`${note.name}のこと`,'ふたりのこと','あなたのこと'][which];
-    $('subtitle').textContent=[`${note.name||'あなたのパートナー'}を知っていく、ひとつの手帖。`,'話したことも、交わした言葉も、ふたりのあわいに。',`${note.name}が話しながら分かってきた、あなたのこと。`][which];
-    const refresh=async()=>{Object.assign(note,await api('/api/note'));await show(which);};
-    if(which===0)haruNote(page,note);else if(which===1)await diaryScreen(page,note,refresh);else await knowingScreen(page,note.knowing||{understandings:[],facts:[],stopped:false},note.name,refresh,{factView});
+    content.setAttribute('aria-labelledby',`notebook-tab-${which}`);
+    $('heading').textContent=noteTitles(note.name)[which];
+    $('subtitle').textContent=noteSubtitles(note.name)[which];
+    if(which===0){
+      if(!timelinePage){timelinePage=node('div',undefined,'set');partnerTimeline(timelinePage,note,noteLook);}
+      if(content.firstChild!==timelinePage)content.replaceChildren(timelinePage);
+      return;
+    }
+    const page=node('div',undefined,'set');content.replaceChildren(page);
+    const refresh=async()=>{
+      Object.assign(note,await api('/api/note'));
+      timelinePage=null;
+      if(version===viewVersion&&active===which)await show(which);
+    };
+    if(which===1)haruNote(page,note,noteLook,refresh);
+    else if(which===2)await diaryScreen(page,note,refresh);
+    else await knowingScreen(page,note.knowing||{understandings:[],facts:[],stopped:false},note.name,refresh,{factView});
   }
-  for(const [i,title]of [`${note.name}のこと`,'ふたりのこと','あなたのこと'].entries()){
-    const button=node('button',title,'btn');button.type='button';button.id=`notebook-tab-${i}`;button.setAttribute('role','tab');button.setAttribute('aria-controls',content.id);button.onclick=()=>show(i);
-    button.onkeydown=e=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(e.key)){e.preventDefault();const next=e.key==='Home'?0:e.key==='End'?2:(i+(e.key==='ArrowRight'?1:2))%3;buttons[next].focus();show(next);}};buttons.push(button);tabs.append(button);
+  function activate(which){
+    if(location.hash!==noteHashes[which])window.history.pushState(null,'',noteHashes[which]);
+    if(which!==active)return show(which);
   }
-  await show(location.hash==='#note/user'?2:0);
+  for(const [i,title]of noteTitles(note.name).entries()){
+    const button=node('button',title,'btn');button.type='button';button.id=`notebook-tab-${i}`;button.setAttribute('role','tab');button.setAttribute('aria-controls',content.id);button.onclick=()=>activate(i);
+    button.onkeydown=e=>{
+      if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;
+      e.preventDefault();
+      const count=buttons.length,step=e.key==='ArrowRight'?1:-1;
+      const next=e.key==='Home'?0:e.key==='End'?count-1:(i+step+count)%count;
+      buttons[next].focus();
+      void activate(next);
+    };
+    buttons.push(button);tabs.append(button);
+  }
+  await show(noteTabIndex(location.hash));
 }
-function haruNote(parent,note) {
+function haruNote(parent,note,look,refresh) {
   partnerHeader(parent,note,look);
   parent.append(node('p','会話のなかで、ふと教えてくれたこと。自然な人となりを、少しずつ書き留めています。','muted'));
-  if(note.today_haru){const c=node('section',undefined,'card');c.append(node('h3',`今日の${note.name}`),node('p',note.today_haru));parent.append(c);}
-  note.books=note.books||[];
-  note.self_forming=note.self_forming||[];
-  const empty=!(note.self_traits||[]).length&&!note.self_forming.length&&!note.today_haru&&!note.books.length&&!note.now_summary&&!note.interests.length&&!note.activities.length&&!note.activity_weeks?.length&&!note.past.length;
+  const {books=[],interests=[],past=[]}=note;
+  const empty=!note.life_details?.length&&!note.self_traits?.length&&!note.self_forming?.length&&!books.length&&!note.now_summary&&!interests.length&&!past.length;
   if(empty){parent.append(node('p',`まだ、白いページです。話していくうちに、${note.name||'あなたのパートナー'}のことが少しずつここに残っていきます。`,'note-closing'));return;}
   const list=node('div',undefined,'note-list');parent.append(list);
+  lifeDetails(list,note.life_details,refresh);
   if(note.now_summary){const c=node('section',undefined,'card');c.append(node('h3','今の様子'),node('p',note.now_summary));list.append(c);}
-  recentActivities(list,note.activities,note.activity_weeks);
-  if(note.books.length){const c=node('section',undefined,'card');c.append(node('h3','読んでいる本'));for(const b of note.books)c.append(node('p',`${b.title} / ${b.author}`),node('p',`${b.read_count} / ${b.chunk_count} 区切り${b.finished_at?'・読了':''}`,'small muted'));list.append(c);}
-  if(note.interests.length){const c=node('section',undefined,'card');c.append(node('h3','好きなこと、気になること'));const items=node('ul',undefined,'interest-list');c.append(items);for(const i of note.interests){const item=node('li');item.append(node('span',i.topic));if(i.new)item.append(node('span','NEW','badge note-new'));if(i.detail&&i.detail!==i.topic)item.append(node('p',i.detail,'small muted'));items.append(item);}list.append(c);}
+  if(books.length){const c=node('section',undefined,'card');c.append(node('h3','読んでいる本'));for(const b of books)c.append(node('p',`${b.title} / ${b.author}`),node('p',`${b.read_count} / ${b.chunk_count} 区切り${b.finished_at?'・読了':''}`,'small muted'));list.append(c);}
+  if(interests.length){const c=node('section',undefined,'card');c.append(node('h3','好きなこと、気になること'));const items=node('ul',undefined,'interest-list');c.append(items);for(const i of interests){const item=node('li');item.append(node('span',i.topic));if(i.new)item.append(node('span','NEW','badge note-new'));if(i.detail&&i.detail!==i.topic)item.append(node('p',i.detail,'small muted'));items.append(item);}list.append(c);}
   partnerNote(list,note);
-  if(note.past.length){const c=node('section',undefined,'card');c.append(node('h3','教えてくれた昔の話'));for(const text of note.past)c.append(node('p',text));list.append(c);}
+  if(past.length){const c=node('section',undefined,'card');c.append(node('h3','教えてくれた昔の話'));for(const text of past)c.append(node('p',text));list.append(c);}
   parent.append(node('p',note.has_undisclosed_past?'まだ知らないことも、きっと。話していくうちに、少しずつ。':'この先も、少しずつページが増えていきます。','note-closing'));
 }
 async function view() {
@@ -203,13 +237,26 @@ async function view() {
   clearSettingsNavigation();
   if(!ready)return;for(const cancel of bubbleCancels)cancel();bubbleCancels=[];mic.cancel();stopVoice();const version=++viewVersion;let tab=(location.hash.slice(1)||'talk').split('/')[0];if(!['talk','note','settings','news'].includes(tab))tab='talk';shell(tab,partner.name);newsEntries(tab);void refreshNews();
   $('content').querySelector('.chat-band')?.remove();band=null;const heading=$('heading').closest('header');if(heading)heading.hidden=tab==='talk';
-  $('heading').textContent=tab==='talk'?`${partner.name}と話す`:tab==='note'?`${partner.name}のこと`:tab==='news'?'お知らせ':'設定';$('subtitle').textContent=tab==='talk'?'日々のことを、気兼ねなく。':tab==='note'?`${partner.name||'あなたのパートナー'}を知っていく、ひとつの手帖。`:'';
+  const noteTab=noteTabIndex(location.hash);
+  $('heading').textContent=tab==='talk'?`${partner.name}と話す`:tab==='note'?noteTitles(partner.name)[noteTab]:tab==='news'?'お知らせ':'設定';$('subtitle').textContent=tab==='talk'?'日々のことを、気兼ねなく。':tab==='note'?noteSubtitles(partner.name)[noteTab]:'';
   $('composer').hidden=tab!=='talk';$('content').classList.toggle('chat-col',tab==='talk');
   // In a long chat the page top is far away; keep failure text beside the input instead.
   if(tab==='talk')$('composer').prepend($('llm-failures'),$('error'));else $('screen').before($('llm-failures'),$('error'));$('screen').replaceChildren();$('error').hidden=true;if($('llm-failures'))$('llm-failures').hidden=true;void refreshFailures();
   if(tab==='talk'){const cfg=await api('/api/settings');if(version!==viewVersion)return;display={...displayDefaults,...cfg.display};configureVoice(cfg.tts);attachments.configure(cfg.photos);mic.configure(cfg.stt_status);notifyForming=cfg.early?.notify??true;renderHistory();const ownBand=band;void api('/api/note').then(note=>{if(version!==viewVersion||band!==ownBand)return;ownBand.summary(note.now_summary);if(!history.filter(t=>t.assistant_text&&t.status==='completed').at(-1)?.expression)ownBand.expression(note.current_expression||'neutral');}).catch(()=>{});void checkCostNotice($('messages'),cfg);void checkMentionNotice(partner?.name);if(busy&&waiting&&!waiting.replied){if(waiting.shownUser){separator(waiting.userAt);waiting.shownUser=message(waiting.userText,waiting.userAt,{user:true});$('screen').querySelector('.hint')?.remove();}waiting.presentation.paint();}if(openingWait){openingWait.presentation.paint();}scrollEnd();if(pendingResidentFocus){pendingResidentFocus=false;$('message').focus();}return;}
   const detached=node('div',undefined,'set');
-  try{const markRead=await (tab==='news'?newsScreen(detached):tab==='note'?noteScreen(detached):settingsScreen(detached,partner.name));if(version===viewVersion){$('screen').append(detached);if(tab==='news')await markRead();if(tab==='settings'&&settingsRoute(location.hash)==='relationship'){const target=$(/days/.test(location.hash)?'partner-days':'partner-requests');target?.focus({preventScroll:true});target?.scrollIntoView?.({block:'start'});}}}catch(e){if(version===viewVersion)report(e);}if(tab!=='settings'||settingsRoute(location.hash)!=='relationship')window.scrollTo(0,0);
+  try{
+    const markRead=await (tab==='news'?newsScreen(detached):tab==='note'?noteScreen(detached,version):settingsScreen(detached,partner.name));
+    if(version!==viewVersion)return;
+    $('screen').append(detached);
+    if(tab==='news')await markRead();
+    if(tab==='settings'&&settingsRoute(location.hash)==='relationship'){
+      const target=$(/days/.test(location.hash)?'partner-days':'partner-requests');target?.focus({preventScroll:true});target?.scrollIntoView?.({block:'start'});
+      return;
+    }
+    const scene=noteSceneId(location.hash);
+    if(tab==='note'&&scene&&focusNoteScene(scene))return;
+  }catch(e){if(version===viewVersion)report(e);}
+  if(version===viewVersion)window.scrollTo(0,0);
 }
 for(const [id,label,symbol]of [['photo-add','写真を添える','photo'],['mic','マイクで話す','mic'],['send','送る','send']]){const b=$(id);b.setAttribute('aria-label',label);b.classList.add('icon-button');b.replaceChildren(icon(symbol));}
 function resizeMessage(){const e=$('message');e.style.height='auto';const line=parseFloat(window.getComputedStyle(e).lineHeight)||30;e.style.height=`${Math.min(e.scrollHeight,line*6+16)}px`;}

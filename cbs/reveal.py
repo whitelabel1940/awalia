@@ -108,7 +108,8 @@ def inspector_trace(trace, spoilers=False):
         return trace
     trace = deepcopy(trace)
     has_reveal = bool(trace.get("Packet", {}).get("output", {}).get("secrets") or
-                      trace.get('Packet', {}).get('output', {}).get('judgment_degraded'))
+                      trace.get('Packet', {}).get('output', {}).get('judgment_degraded') or
+                      any(key.startswith('Check') and key.endswith('-Reveal') for key in trace))
     for secret in trace.get("Packet", {}).get("output", {}).get("secrets", []):
         secret.pop("truth", None)
     if has_reveal:

@@ -48,7 +48,14 @@ class InnerUpdate(InnerField):
     current_expression: Literal['neutral', 'smile', 'shy', 'surprised', 'sad', 'troubled', 'thinking', 'pout', 'unchanged'] = 'unchanged'
 
 
-def update_inner(pipeline, trigger_ref, event):
+def recent_monologues(store, cid):
+    with store.connect() as db:
+        rows = db.execute('SELECT created_at, text FROM monologues WHERE character_id=? '
+                          'ORDER BY julianday(created_at) DESC, id DESC LIMIT 3', (cid,)).fetchall()
+    return [{'time': clock.stamp(row['created_at']), 'text': row['text'][:200]} for row in rows]
+
+
+def update_inner(pipeline, trigger_ref, event, *, retroactive=False):
     """Called on the per-DB queue. Each source event is applied atomically at most once."""
     if getattr(pipeline.store, 'costs', None) and pipeline.store.costs.paused():
         return
@@ -83,13 +90,16 @@ def update_inner(pipeline, trigger_ref, event):
         trace['inner'] = state_trace
         from cbs.voice_text import Monologue, voice_call
         monologue = voice_call(pipeline, 'note_monologue', Monologue,
-                              {'event': event, 'feeling': output.feeling.model_dump(mode='json')},
+                              {'event': event, 'feeling': output.feeling.model_dump(mode='json'),
+                               'recent_monologues': recent_monologues(store, cid)},
                               lambda e: [e.text], purpose='autonomy', trace=trace)
         available = {t['ref']: t for t in threads}
         allowed_triggers = {trigger_ref} | {t['trigger_ref'] for t in threads if t['trigger_ref']} | {t['source_ref'] for t in threads}
         with store.connect() as db:
-            db.execute('INSERT INTO inner_states (character_id,created_at,sentence,levels_json,trigger_ref,current_expression,expression_at) VALUES (?,?,?,?,?,?,?)',
+            db.execute('INSERT INTO inner_states (character_id,created_at,sentence,levels_json,trigger_ref,origin,current_expression,expression_at) '
+                'VALUES (?,?,?,?,?,?,?,?)',
                 (cid, clock.iso(), output.feeling.sentence, output.feeling.levels.model_dump_json(), trigger_ref,
+                 'retroactive' if retroactive else 'llm',
                  None if output.current_expression == 'unchanged' else output.current_expression, expression_at))
             for n, want in enumerate(output.wants):
                 if want.operation == 'skip':

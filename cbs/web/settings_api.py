@@ -13,6 +13,7 @@ from fastapi import Depends, HTTPException, Request
 from cbs.config import Config, PersonaConfig, overlay, key_env, key_set, embedding_model, read_secrets, apply_llm_mode, research_ready, research_provider
 from cbs.character import effective_persona, write_persona
 from cbs.llm import FakeLLMClient, RoutingLLMClient
+from cbs.llm.failures import FailureState
 
 SETTINGS_LOCK = RLock()
 
@@ -24,7 +25,7 @@ ALLOWED = {
     "early": {"notify"},
     "tts": {"enabled", "autoplay", "autoplay_proactive", "engine", "base_url", "model", "local_model", "device", "duration_scale", "cache_days", "styles"},
     "inner": {"show_monologue"},
-    "autonomy": {"inner_life", "inner_life_interval_hours", "research", "research_daily_max", "activities_daily_max", "tools",
+    "autonomy": {"inner_life", "inner_life_interval_hours", "research", "research_daily_max", "activities_daily_max", "tools", "daily_life",
                  "quiet_start_hour", "quiet_end_hour", "opening", "reserved_gap_hours"},
     "pipeline": {"post_check"}, "models": {"actor", "decision", "judge", "steward", "embedding", "research", "vision", "stt"},
     "llm": {"providers", "mode", "zdr_only"},
@@ -105,6 +106,8 @@ def remember_partner(data_dir, character_id):
 def install_settings(app, pipeline, pipelines, data_dir, selected):
     from cbs.web.requests_api import install_requests
     install_requests(app, selected)
+    from cbs.web.existence_api import install_existence
+    install_existence(app, selected)
     from cbs.web.days_api import install_days
     install_days(app, selected)
     data_dir = Path(data_dir)
@@ -127,6 +130,8 @@ def install_settings(app, pipeline, pipelines, data_dir, selected):
         values["simple"] = {role: getattr(cfg.simple, role) or cfg.simple.models.get(role) for role in ("actor", "judge", "stt")}
         values["model_candidates"] = {role: [item.model_dump() for item in getattr(cfg.simple, role + "_candidates") if item.status != "pending"]
                                       for role in ("actor", "judge")}
+        failures = getattr(pipeline.store, 'llm_failures', None) or FailureState(pipeline.store)
+        values['unavailable_models'] = failures.unavailable_models(cfg)
         values["models"] = {role: (model if "/" in model else cfg.llm.provider + "/" + model)
                             for role, model in values["models"].items() if role in ALLOWED["models"] and model}
         values["advanced_models"] = {role: (model if "/" in model else cfg.llm.provider + "/" + model)
@@ -183,6 +188,7 @@ def install_settings(app, pipeline, pipelines, data_dir, selected):
         cid = request.query_params.get('character_id')
         current_pipeline = selected(cid) if cid else pipeline
         values = current()
+        values['partner_existence_available'] = True
         from cbs.autonomy import autonomy_status
         values['autonomy_status'] = autonomy_status(current_pipeline)
         values['days'] = {**current_pipeline.config.days.model_dump(), 'has_habits': any(h['enabled'] for h in current_pipeline.store.days_state(current_pipeline.config.character.id)['habits']), 'poll_seconds': current_pipeline.config.autonomy.idle_poll_seconds}
@@ -259,6 +265,9 @@ def install_settings(app, pipeline, pipelines, data_dir, selected):
                     persisted = overlay(previous, saved)
                     if persisted.get('costs', {}).get('monthly_guide_usd', 0) is None:
                         persisted['costs'].pop('monthly_guide_usd')
+                    if persisted.get('simple', {}).get('judge', '') is None:
+                        # A cleared override follows the bundled default, including after an update.
+                        persisted['simple'].pop('judge')
                     atomic_write(path, toml_text(persisted))
                     for p in list(pipelines.values()):
                         own = new.model_copy(deep=True)
@@ -318,7 +327,6 @@ def install_settings(app, pipeline, pipelines, data_dir, selected):
                 keys[name] = ""
             atomic_write(path, "".join(k + "=" + json.dumps(v) + "\n" for k, v in keys.items()))
             os.environ[name] = value
-            from cbs.llm.failures import FailureState
             failures = getattr(pipeline.store, 'llm_failures', None) or FailureState(pipeline.store)
             failures.forget(provider)
             for p in hosts:

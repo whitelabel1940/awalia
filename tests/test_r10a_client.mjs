@@ -13,7 +13,7 @@ globalThis.setTimeout=(callback,delay,...args)=>{assert.equal(delay,6000);expire
 const {sequence,setupHelper}=await import('../cbs/web/static/onboarding.js');
 const screens=[
   {id:'welcome',render:()=>{}},
-  {id:'question',chapter:'くわしく',render:body=>{body.innerHTML='<fieldset><legend>朝にしたいこと</legend></fieldset>'; }},
+  {id:'question',chapter:'性格・暮らし',render:body=>{body.innerHTML='<fieldset><legend>朝にしたいこと</legend></fieldset>'; }},
   {id:'heading',chapter:'声',render:body=>{body.innerHTML='<fieldset><legend>後回しの質問</legend></fieldset><h2>声を確かめる</h2><h2>次の見出し</h2>'; }},
   {id:'empty',chapter:'見た目',render:body=>body.append('見出しのない説明')},
   {id:'ai',chapter:'AI',render:body=>{body.innerHTML='<h2>AI について</h2>';setupHelper(body,{describe:false});}},

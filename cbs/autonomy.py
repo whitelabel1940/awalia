@@ -152,8 +152,12 @@ class Proactive(AutonomyField):
     why_now: str = ''
 
 
+def real_world_for(world):
+    return world.get('reality') == '現実どおり' and world.get('contact') != 'C'
+
+
 def real_world(pipeline):
-    return pipeline.character.world.get('reality') == '現実どおり' and pipeline.character.world.get('contact') != 'C'
+    return real_world_for(pipeline.character.world)
 
 
 def research_connection(pipeline):
@@ -511,6 +515,36 @@ def ask(pipeline, prompt, schema, context, model=None):
     return schema.model_validate_json(pipeline.client.sanitize_text(result.parsed.model_dump_json())), pipeline._safe_trace(result.trace())
 
 
+def extract_activity(pipeline, activity_id, kind, topic, summary, trace):
+    store, cid = pipeline.store, pipeline.config.character.id
+    interests = store.list_interests(cid)
+    try:
+        from cbs.sharing import share_candidates
+        shares = share_candidates(pipeline, topic + '\n' + summary)
+        update, extraction = display_call(lambda: ask(pipeline, 'activity_extract', ActivityUpdate,
+            {'activity': summary, 'activity_ref': f'activity:{activity_id}', 'share_candidates': shares,
+             'interests': [{k: v for k, v in i.items() if k != 'embedding'} for i in interests]}),
+            lambda r: [r[0].share.detail, *[text for i in r[0].interests for text in (i.topic, i.detail)]])
+        trace['interest_extract'] = extraction
+        with store.connect() as db:
+            store.apply_share_choice(db, cid, update.share, shares, topic, summary,
+                                     f'activity:{activity_id}', 0.8)
+            store.save_research_questions(db, cid, update.research_questions, 'activity',
+                f'activity:{activity_id}', f'{kind}: {topic}'[:180])
+        from cbs.memory import HaruExpressed
+        proposals = [HaruExpressed(**i.model_dump(), evidence_turns=[0]) for i in update.interests]
+        store.require_embedding_model()
+        vectors = for_step(pipeline.client, 'steward', 'autonomy').embed([i.topic + '\n' + i.detail for i in proposals], pipeline.config.models.embedding, role="document") if proposals else []
+        if len(vectors) != len(proposals) or any(not v or not all(math.isfinite(n) for n in v) for v in vectors):
+            raise ValueError('Invalid activity embeddings')
+        with store.connect() as db:
+            trace['interest_updates'] = store.apply_interests(db, cid, proposals, vectors,
+                [{'id': 0, 'source_turn': None, 'assistant_text': summary, 'created_at': clock.iso()}],
+                [None], None, trace.setdefault('warnings', []), activity_id=activity_id)
+    except Exception:
+        trace.setdefault('warnings', []).append('活動は保存済み。今の層の更新に失敗しました。')
+
+
 def catch_up(pipeline, max_runs=3):
     """Runs in the existing per-DB queue. Skipped backlog is never replayed indefinitely."""
     store, cid = pipeline.store, pipeline.config.character.id
@@ -521,6 +555,8 @@ def catch_up(pipeline, max_runs=3):
         with store.connect() as db:
             db.execute('INSERT INTO autonomy_schedule VALUES (?, ?) ON CONFLICT(character_id) DO UPDATE SET last_at=excluded.last_at', (cid, clock.iso()))
         return
+    from cbs.daily_life import catch_up_daily_life
+    catch_up_daily_life(pipeline)
     interval = timedelta(hours=pipeline.config.autonomy.inner_life_interval_hours)
     with store.connect() as db:
         row = db.execute('SELECT last_at FROM autonomy_schedule WHERE character_id=?', (cid,)).fetchone()
@@ -658,32 +694,7 @@ def inner_life(pipeline, *, refresh=True):
                 if decision.interest_id in {i['id'] for i in interests if i['kind'] in ('curiosity', 'into')}:
                     store._thread(db, cid, 'curiosity', decision.topic,
                         summary if decision.action == 'world_activity' else decision.reason, f'interest:{decision.interest_id}', 0.5)
-            # An interest extraction failure never erases an executed activity.
-            try:
-                from cbs.sharing import share_candidates
-                shares = share_candidates(pipeline, decision.topic + '\n' + summary)
-                update, extraction = display_call(lambda: ask(pipeline, 'activity_extract', ActivityUpdate,
-                    {'activity': summary, 'activity_ref': f'activity:{activity_id}', 'share_candidates': shares,
-                     'interests': [{k: v for k, v in i.items() if k != 'embedding'} for i in interests]}),
-                    lambda r: [r[0].share.detail, *[text for i in r[0].interests for text in (i.topic, i.detail)]])
-                trace['interest_extract'] = extraction
-                with store.connect() as db:
-                    store.apply_share_choice(db, cid, update.share, shares, decision.topic, summary,
-                                             f'activity:{activity_id}', 0.8)
-                    store.save_research_questions(db, cid, update.research_questions, 'activity',
-                        f'activity:{activity_id}', f'{decision.action}: {decision.topic}'[:180])
-                from cbs.memory import HaruExpressed
-                proposals = [HaruExpressed(**i.model_dump(), evidence_turns=[0]) for i in update.interests]
-                store.require_embedding_model()
-                vectors = for_step(pipeline.client, 'steward', 'autonomy').embed([i.topic + '\n' + i.detail for i in proposals], pipeline.config.models.embedding, role="document") if proposals else []
-                if len(vectors) != len(proposals) or any(not v or not all(math.isfinite(n) for n in v) for v in vectors):
-                    raise ValueError('Invalid activity embeddings')
-                with store.connect() as db:
-                    trace['interest_updates'] = store.apply_interests(db, cid, proposals, vectors,
-                        [{'id': 0, 'source_turn': None, 'assistant_text': summary, 'created_at': clock.iso()}],
-                        [None], None, trace.setdefault('warnings', []), activity_id=activity_id)
-            except Exception:
-                trace.setdefault('warnings', []).append('活動は保存済み。今の層の更新に失敗しました。')
+            extract_activity(pipeline, activity_id, decision.action, decision.topic, summary, trace)
             status = 'completed'
     except Exception as error:
         trace['error'] = 'Inner Life に失敗しました。会話と保存済みの活動を保持します。'
@@ -707,7 +718,7 @@ def inner_life(pipeline, *, refresh=True):
                        (status, dump_trace(pipeline._safe_trace(trace)), run_id))
         if activity_id and status == 'failed':
             db.execute("UPDATE activities SET status='failed' WHERE id=? AND status='running'", (activity_id,))
-    if activity_id and status == 'completed':
+    if activity_id and status == 'completed' and decision.action != 'prepare_share':
         from cbs.inner import update_inner
         activity = next(a for a in store.conversation_activities(cid) if a['id'] == activity_id)
         update_inner(pipeline, f'activity:{activity_id}', {'kind': 'activity', 'activity': activity})

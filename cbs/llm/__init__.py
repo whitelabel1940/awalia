@@ -86,6 +86,9 @@ class FakeLLMClient:
     digest_responses: list[dict | str] = field(default_factory=list)
     now_responses: list[dict | str] = field(default_factory=list)
     inner_life_responses: list[dict | str] = field(default_factory=list)
+    daily_life_foundation_responses: list[dict | str] = field(default_factory=list)
+    daily_life_responses: list[dict | str] = field(default_factory=list)
+    self_reflection_responses: list[dict | str] = field(default_factory=list)
     inner_update_responses: list[dict | str] = field(default_factory=list)
     proactive_responses: list[dict | str] = field(default_factory=list)
     activity_responses: list[dict | str] = field(default_factory=list)
@@ -110,6 +113,7 @@ class FakeLLMClient:
     error_responses: list[LLMError | None] = field(default_factory=list)
     decision_responses: list[dict | Exception] = field(default_factory=list)
     past_reference_responses: list[dict | str] = field(default_factory=list)
+    reveal_check_responses: list[dict | str] = field(default_factory=list)
 
     @metered
     def decide(self, model, input_text, questions):
@@ -229,6 +233,8 @@ class FakeLLMClient:
             response = self.monologue_responses.pop(0) if self.monologue_responses else {'text': '少しゆっくり考えていたい。'}
         elif schema.__name__ == 'VoiceCheck':
             response = self.voice_check_responses.pop(0) if self.voice_check_responses else {'problems': []}
+        elif schema.__name__ == 'RevealCheck':
+            response = self.reveal_check_responses.pop(0) if self.reveal_check_responses else {'problems': []}
         elif schema.__name__ == 'SceneEdits':
             response = self.scene_responses.pop(0) if self.scene_responses else {'operations': [
                 {'action': 'add', 'scene_id': None, 'text': '好意を伝えられると、照れながら理由を聞くみたい。'}]}
@@ -251,6 +257,12 @@ class FakeLLMClient:
             response = self.inner_update_responses.pop(0) if self.inner_update_responses else {
                 'feeling': {'sentence': '穏やかな気持ち。', 'levels': {'energy': 'ふつう', 'social': 'ふつう', 'concern': 'なし'}},
                 'wants': [], 'current_expression': 'unchanged'}
+        elif schema.__name__ == 'DailyLifeFoundation':
+            response = self.daily_life_foundation_responses.pop(0) if self.daily_life_foundation_responses else {'details': []}
+        elif schema.__name__ == 'DailyLifeEvent':
+            response = self.daily_life_responses.pop(0) if self.daily_life_responses else {'topic': 'ひと息', 'summary': '片づけをして、少しすっきりした。', 'details': []}
+        elif schema.__name__ == 'SelfReflection':
+            response = self.self_reflection_responses.pop(0) if self.self_reflection_responses else {'topic': '今日の気持ち', 'summary': '今日は落ち着いて過ごせた気がする。'}
         elif schema.__name__ == "InnerLife":
             response = self.inner_life_responses.pop(0) if self.inner_life_responses else {"action": "none", "reason": "今は何もしない"}
         elif schema.__name__ == "Proactive":

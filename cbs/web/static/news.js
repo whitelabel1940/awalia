@@ -64,15 +64,16 @@ function latestUpdate(data){
 }
 // Both update surfaces use the same confirmation, install command and progress.
 function updateActions(card,data,latest){
-  if(data.latest?.url)link(card,'ダウンロード',data.latest.url);
-  if(!nativeUpdate())return;
+  // The update button leads; the GitHub page is the secondary way in.
+  const actions=node('div',undefined,'row update-actions'),download=()=>{if(data.latest?.url)link(actions,'ダウンロード（GitHub）',data.latest.url);};
+  if(!nativeUpdate()){download();if(actions.firstChild)card.append(actions);return;}
   if(latest.version!==nativeStatus.availableVersion)card.append(node('p',`このボタンで ${nativeStatus.availableVersion} に更新します。`,'small'));
-  const button=node('button','更新して再起動','btn');button.type='button';
+  const button=node('button','更新して再起動','btn primary');button.type='button';
   button.disabled=['downloading','installing'].includes(nativeStatus.phase);
   const progress=node('p',nativeStatus.error||(
     nativeStatus.phase==='downloading'?`ダウンロード中 ${nativeStatus.total?Math.floor(nativeStatus.downloaded/nativeStatus.total*100)+'%':nativeStatus.downloaded+' bytes'}`:
     nativeStatus.phase==='installing'?'Awalia を閉じて更新しています。':''),'small');
-  progress.setAttribute('role','status');card.append(button,progress);
+  progress.setAttribute('role','status');actions.append(button);download();card.append(actions,progress);
   button.onclick=async()=>{
     if(!window.confirm('Awalia を閉じて更新します。会話は保存されています。'))return;
     button.disabled=true;progress.textContent='ダウンロードと署名を確認しています。';

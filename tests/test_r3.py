@@ -105,7 +105,10 @@ def test_seed():
     from cbs.config import ROOT
     from cbs.news import current_version
     seed = Feed.model_validate_json((ROOT / 'news/news.json').read_text(encoding='utf-8'))
-    assert seed.latest.version == current_version()
+    # The public copy holds news.json back until the GitHub release exists, so the
+    # feed may name the previous version for a moment but never a newer one.
+    parse = lambda v: tuple(map(int, v.split('.')))
+    assert parse(seed.latest.version) <= parse(current_version())
     assert seed.notices == []
     # The real feedback form; the app fills in its version and OS.
     assert seed.feedback_url.startswith('https://docs.google.com/forms/')
