@@ -113,8 +113,8 @@ def partner(pipeline, tmp_path):
     directory = pipeline.characters_root / 'fixture'
     app = create_app(pipeline, characters_root=pipeline.characters_root,
                      settings_dir=tmp_path / 'settings', work_root=tmp_path / 'work')
-    with TestClient(app, raise_server_exceptions=False) as client:
-        yield client, directory
+    # Avoid lifespan background maintenance racing with preview's fake LLM queue and cost_calls.
+    return TestClient(app, raise_server_exceptions=False), directory
 
 
 def _edit(state, **overrides):
