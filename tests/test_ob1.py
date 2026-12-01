@@ -35,7 +35,7 @@ def test_consent_saved_once_server_timestamp_and_version(pipeline, tmp_path):
     # Copy for part of a screen (the import panel) is served the same way, without a heading.
     help_copy = client.get('/api/onboarding/import_help').json()
     assert help_copy['text'].startswith('**取り込み方**')
-    intro, details = help_copy['text'].split('+++ 詳しい書き出し手順を見る\n')
+    intro, details = help_copy['text'].replace('\r\n', '\n').split('+++ 詳しい書き出し手順を見る\n')
     assert '<!-- diagram:import-guides -->' in intro
     assert 'ChatGPT' in details and details.rstrip().endswith('+++') and help_copy['version']
     assert explanation('import_help', tmp_path) == {'text': '', 'version': hashlib.sha256(b'').hexdigest()}
