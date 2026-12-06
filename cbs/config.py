@@ -116,6 +116,7 @@ class AdvancedConfig(BaseModel):
 
 class MemoryConfig(BaseModel):
     candidate_max: int = Field(default=32, ge=1, le=256)
+    today_episode_max: int = Field(default=6, ge=0, le=20)
     candidate_min_per_kind: dict[str, int] = Field(default_factory=lambda: {
         'memory': 4, 'fact': 4, 'canon': 2, 'plan': 2, 'episode': 2,
         'thread': 2, 'digest': 2, 'interest': 2, 'understanding': 2, 'book': 0})
@@ -138,6 +139,7 @@ class MemoryConfig(BaseModel):
     gap_minutes: int = Field(default=30, gt=0)
     day_boundary_hour: int = Field(default=4, ge=0, le=23)
     max_exchanges: int = Field(default=40, gt=0)
+    live_chunk_exchanges: int = Field(default=12, gt=0)
     digest_age_days: int = Field(default=60, ge=0)
     digest_strength_threshold: float = Field(default=0.2, ge=0)
     archived_margin: float = Field(default=0.08, ge=0, le=1)
@@ -263,7 +265,14 @@ class InnerConfig(BaseModel):
     baseline_hours: float = Field(default=12, gt=0)
     want_decay_per_day: float = Field(default=0.1, ge=0, le=1)
     long_gap_hours: float = Field(default=24, gt=0)
+    status_line_hours: float = Field(default=8, gt=0)
     show_monologue: bool = True
+
+
+class SituationConfig(BaseModel):
+    conversation_active_minutes: int = Field(default=60, ge=0)
+    stale_hours: float = Field(default=4.0, gt=0)
+    unknown_end_days: int = Field(default=3, ge=1)
 
 
 class PrivateCategory(BaseModel):
@@ -508,6 +517,7 @@ class Config(BaseModel):
     pipeline: PipelineConfig = Field(default_factory=PipelineConfig)
     autonomy: AutonomyConfig = Field(default_factory=AutonomyConfig)
     inner: InnerConfig = Field(default_factory=InnerConfig)
+    situation: SituationConfig = Field(default_factory=SituationConfig)
     early: EarlyConfig = Field(default_factory=EarlyConfig)
     display: DisplayConfig = Field(default_factory=DisplayConfig)
     days: DaysConfig = Field(default_factory=DaysConfig)

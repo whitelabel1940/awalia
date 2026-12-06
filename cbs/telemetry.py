@@ -19,7 +19,7 @@ from cbs.news import current_version
 
 # Keep exactly the same list, in the same order, as onboarding.js ONBOARDING_STEPS.
 ONBOARDING_ORDER = tuple('''welcome ai method oauth combination kind actor role-actor role-judge role-embedding role-research role-vision download keys zdr check summary partner
-bringing profile import world partner-fields user-fields now likes now-question scenes scenes-question
+bringing profile import world partner-fields user-fields now likes now-question course scenes scenes-question
 open-style depth depth-question life life-question more more-question checks review confirmation review-wait
 look look-style look-profile look-face look-hair look-outfit look-confirm look-sheet look-single look-faces
 look-cover look-cover-import voice voice-autoplay voice-engine voice-download voice-method voice-description

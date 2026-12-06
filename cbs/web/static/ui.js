@@ -46,7 +46,17 @@ export function paragraphText(text){
 export function chatBand(parent,name,expressions,expression='neutral'){
   const band=node('header',undefined,'chat-band'),info=node('div',undefined,'chat-band-info'),summary=node('p',undefined,'chat-summary'),link=node('a',undefined,'btn quiet icon-button');
   summary.hidden=true;info.append(node('h2',name),summary);link.href='#note';link.setAttribute('aria-label','ノートを開く');link.append(icon('note'));band.append(face(name,expression,expressions),info,link);parent.prepend(band);
-  return {expression(value){band.querySelector('.face').replaceWith(face(name,value,expressions));},summary(value){summary.textContent=(value||'').trim().match(/^[^。！？!?\n]+[。！？!?]?/u)?.[0]||'';summary.hidden=!summary.textContent;}};
+  return {
+    expression(value){
+      if(value===expression)return;
+      expression=value;band.querySelector('.face').replaceWith(face(name,value,expressions));
+    },
+    summary(value){
+      const text=(value||'').trim().replace(/\s+/gu,' ');
+      if(summary.textContent===text)return;
+      summary.textContent=text;summary.hidden=!text;
+    },
+  };
 }
 
 export function typingIndicator(content,name) {
@@ -68,6 +78,11 @@ export function waitingPresentation(cfg, callbacks) {
 // differ between the resident window and a browser. ?character= stays for the dev screen.
 export let partnerId = new URLSearchParams(location.search).get('character') || '';
 export function selectPartner(id) { partnerId = id; }
+const lookVersions=new Map(), initialLookVersion=Date.now().toString(36);
+let lookRevision=0;
+export function setLookVersion(cid,version){if(cid&&typeof version==='string'&&version)lookVersions.set(cid,version);}
+export function bumpLookVersion(cid){setLookVersion(cid,`${initialLookVersion}-${++lookRevision}`);}
+export function lookAsset(slot,cid=partnerId){return `/looks/${encodeURIComponent(cid)}/${slot}?v=${encodeURIComponent(lookVersions.get(cid)??initialLookVersion)}`;}
 export function scoped(path) {
   return partnerId && path.startsWith('/api/') && !path.startsWith('/api/bootstrap') && !path.startsWith('/api/characters')
     ? `${path}${path.includes('?') ? '&' : '?'}character_id=${encodeURIComponent(partnerId)}` : path;
@@ -122,8 +137,8 @@ export function face(name, expression = 'neutral', expressions = [], cid = partn
   const e = node('span', [...name][0] || '○', 'face'); e.setAttribute('aria-hidden', 'true');
   const slot = expressions.includes(expression) ? expression : expressions.includes('neutral') ? 'neutral' : ['neutral','smile','shy','surprised','sad','troubled','thinking','pout'].find(e=>expressions.includes(e));
   if (slot && cid) {
-    const img = node('img'); img.alt = ''; img.src = `/looks/${encodeURIComponent(cid)}/${slot}?v=${Date.now()}`;
-    img.onerror = () => { if (slot !== 'neutral' && !img.dataset.fallback) { img.dataset.fallback='1'; img.src=`/looks/${encodeURIComponent(cid)}/neutral`; } else img.remove(); };
+    const img = node('img'); img.alt = ''; img.src = lookAsset(slot,cid);
+    img.onerror = () => { if (slot !== 'neutral' && !img.dataset.fallback) { img.dataset.fallback='1'; img.src=lookAsset('neutral',cid); } else img.remove(); };
     e.append(img);
   }
   return e;

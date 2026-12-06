@@ -354,14 +354,17 @@ def create_app(pipeline=None, *, character_id=None, db_path=None, characters_roo
 
     @app.get("/api/character")
     def character(pipeline=Depends(selected)):
+        from cbs.aspects import aspect_texts
         from cbs.interests import timed_interest
         from cbs.steward import episode_counts
         model = pipeline.store.current_model(pipeline.character)
         episodes = pipeline.store.list_episodes(pipeline.config.character.id)
-        return {"model": model.model_dump(mode="json"),
+        aspects = aspect_texts(pipeline.store.list_aspects(model.character_id))
+        expression = pipeline.store.current_character(pipeline.character).expression.model_dump(mode="json", by_alias=True)
+        return {"model": {**model.model_dump(mode="json"), "beliefs": aspects['beliefs']},
                 "initial_status": {d.id: d.status for d in pipeline.character.model.domains},
                 "episode_counts": {d.id: episode_counts(episodes, d.id) for d in model.domains},
-                "expression": pipeline.store.current_character(pipeline.character).expression.model_dump(mode="json", by_alias=True),
+                "expression": {**expression, "communication": aspects['communication']},
                 "canon_facts": pipeline.store.list_canon(pipeline.config.character.id),
                 "interests": [{**timed_interest(i), "progress": i["progress"]} for i in pipeline.store.list_interests(pipeline.config.character.id)],
                 "now_summary": pipeline.store.now_summary(pipeline.config.character.id)}
@@ -426,6 +429,17 @@ def create_app(pipeline=None, *, character_id=None, db_path=None, characters_roo
         from cbs.autonomy import inspector_activity
         return inspector_activity(pipeline)
 
+    @app.post('/api/dev/situation/clear')
+    def clear_current_situation(request: Request, pipeline=Depends(selected)):
+        origin = request.headers.get('origin')
+        if origin and origin != str(request.base_url).rstrip('/'):
+            raise HTTPException(403, '開発者画面から操作してください。')
+        from cbs.situation import clear_situation
+        store, cid = pipeline.store, pipeline.config.character.id
+        with store.autonomy_transaction() as db:
+            clear_situation(db, cid)
+            return store.inspect_situations(db, cid, pipeline.config.situation)
+
     @app.get("/api/memory")
     def memory(pipeline=Depends(selected)):
         from cbs.memory import inspector_memory
@@ -446,6 +460,8 @@ def create_app(pipeline=None, *, character_id=None, db_path=None, characters_roo
     install_knowing(app, selected)
     from cbs.web.life_api import install_life
     install_life(app, selected)
+    from cbs.web.aspects_api import install_aspects
+    install_aspects(app, selected)
     install_settings(app, pipeline, pipelines, settings_dir or pipeline.store.path.parent, selected)
     install_look(app, selected, get_pipeline, characters_root)
     install_stream(app, selected, MessageInput)

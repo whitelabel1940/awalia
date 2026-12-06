@@ -202,7 +202,8 @@ def test_proactive_chain_and_packet_expression(pipeline, speak):
         assert result['speak'] == speak and d['want_ref'] == 'thread:1' and d['why_now']
         ctx = json.loads(d['trace']['request']['messages'][0]['content'])
         assert ctx['feeling']['levels']['social'] == '高い'
-        assert ctx['threads'][0]['motive']
+        assert ctx['wants'][0]['motive']
+        assert not ctx['threads']
         if speak:
             packet = pipeline.store.get_trace(result['turn_id'])['Packet']['output']
             assert packet['proactive']['want']['motive'] == update()['wants'][0]['motive']

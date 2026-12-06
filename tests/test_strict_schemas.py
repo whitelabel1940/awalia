@@ -11,6 +11,7 @@ from pydantic import BaseModel
 from openai.lib._pydantic import to_strict_json_schema
 
 import cbs
+from cbs.pipeline import Extract
 
 
 def output_models():
@@ -45,7 +46,20 @@ def problems(node, path='$'):
     return found
 
 
-MODELS = output_models()
+MODELS = output_models() | {'cbs.pipeline.Extract': Extract}
+
+
+def test_extract_situation_update_is_nullable_and_strict():
+    from cbs.llm.openai_client import response_schema
+    for provider, model in [('openai', 'gpt-6-luna'), ('openrouter', 'openai/gpt-6-luna'),
+                            ('openrouter', 'google/gemini-3.8-flash')]:
+        schema = response_schema(provider, model, Extract)
+        assert problems(schema) == []
+        field = schema['properties']['situation_update']
+        assert {'$ref': '#/$defs/SituationUpdate'} in field['anyOf']
+        assert {'type': 'null'} in field['anyOf']
+        assert 'default' not in field
+        assert all('default' not in prop for prop in schema['$defs']['SituationUpdate']['properties'].values())
 
 
 def test_found_output_models():

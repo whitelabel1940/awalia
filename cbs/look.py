@@ -1,7 +1,9 @@
 """Author-owned appearance assets; image generation happens outside the app."""
 from cbs.llm.cost import for_step
+from hashlib import blake2s
 from io import BytesIO
 from pathlib import Path
+from stat import S_ISREG
 import yaml
 from cbs.paths import resolve_paths
 from cbs.expression import EXPRESSIONS
@@ -190,8 +192,9 @@ def describe_look(config, client, directory, current):
 
 def draft_sources(character, model=None):
     return {**character.sources,
-            'model': yaml.safe_dump((model or character.model).model_dump(mode='json'), allow_unicode=True),
-            'expression': yaml.safe_dump(character.expression.model_dump(mode='json', by_alias=True), allow_unicode=True),
+            'model': yaml.safe_dump((model or character.model).model_dump(mode='json', exclude={'beliefs'}), allow_unicode=True),
+            'expression': yaml.safe_dump(character.expression.model_dump(mode='json', by_alias=True, exclude={'communication'}),
+                                         allow_unicode=True),
             'world': yaml.safe_dump(character.world, allow_unicode=True),
             'interests': yaml.safe_dump(character.interests, allow_unicode=True)}
 
@@ -247,12 +250,27 @@ def character_path(root, cid):
     return path
 
 
+def look_images(directory):
+    images, version = [], blake2s(digest_size=8)
+    for slot in (*EXPRESSIONS, 'cover'):
+        image = directory / f'{slot}.png'
+        try:
+            info = image.stat()
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        if S_ISREG(info.st_mode):
+            images.append(slot)
+            version.update(f'{image.name}:{info.st_size}:{info.st_mtime_ns}\n'.encode())
+    return images, version.hexdigest()
+
+
 def look_meta(root, cid, *, world=None):
     path = character_path(root, cid)
     data = yaml.safe_load((path / "look.yaml").read_text(encoding="utf-8")) if (path / "look.yaml").is_file() else {}
-    return {**normalize_look(data or {}, world=world),
-            "cover": (path / "look" / "cover.png").is_file(),
-            "expressions": [e for e in EXPRESSIONS if (path / "look" / (e + ".png")).is_file()]}
+    meta = normalize_look(data or {}, world=world)
+    images, version = look_images(path / 'look')
+    return {**meta, 'schema_version': meta['version'], 'version': version,
+            'cover': 'cover' in images, 'expressions': [slot for slot in images if slot != 'cover']}
 
 
 def image_type(data):

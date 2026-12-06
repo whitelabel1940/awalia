@@ -7,7 +7,7 @@ import pytest
 from PIL import Image
 from fastapi.testclient import TestClient
 
-from cbs.look import field_catalog
+from cbs.look import field_catalog, look_meta
 from cbs.web.onboarding_api import explanation
 from test_web_bootstrap import app_for
 
@@ -38,6 +38,35 @@ def test_image_fallback_and_cover_separation(pipeline, tmp_path):
         assert web.get('/looks/fixture/sad').content == web.get('/looks/fixture/neutral').content
         assert web.get('/looks/fixture/shy').content == shy
         assert web.get('/looks/fixture/cover').status_code == 404
+
+
+def test_image_version_and_conditional_cache(pipeline, tmp_path):
+    app, root = app_for(pipeline, tmp_path)
+    with TestClient(app) as web:
+        path = '/looks/fixture/smile'
+        empty = look_meta(root, 'fixture')['version']
+        upload(web, 'neutral', 'red')
+        version = web.get('/api/look').json()['version']
+        assert version != empty and version == look_meta(root, 'fixture')['version']
+        response = web.get(path)
+        etag = response.headers['etag']
+        assert response.status_code == 200 and response.headers['cache-control'] == 'no-cache'
+        assert etag == web.get('/looks/fixture/neutral').headers['etag']
+        cached = web.get(path + '?v=' + version)
+        assert cached.headers['cache-control'] == 'private, max-age=86400' and cached.headers['etag'] == etag
+        for url, expected in [(path, 'no-cache'), (path + '?v=' + version, 'private, max-age=86400')]:
+            unchanged = web.get(url, headers={'If-None-Match': f'"other", W/{etag}'})
+            assert unchanged.status_code == 304 and unchanged.content == b''
+            assert unchanged.headers['etag'] == etag and unchanged.headers['cache-control'] == expected
+        assert web.get(path, headers={'If-None-Match': '*'}).status_code == 304
+        upload(web, 'neutral', 'blue')
+        changed = web.get(path, headers={'If-None-Match': etag})
+        assert changed.status_code == 200 and changed.headers['etag'] != etag
+        updated = web.get('/api/look').json()['version']
+        assert updated != version
+        assert web.put('/api/look/meta', json={'features': '銀髪'}).json()['version'] == updated
+        assert web.delete('/api/look/neutral').json()['version'] == empty
+        assert web.get(path, headers={'If-None-Match': '*'}).status_code == 404
 
 
 @pytest.mark.parametrize('neutral,cover', [(True, True), (False, True), (False, False)])

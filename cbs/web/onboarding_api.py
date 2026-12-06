@@ -10,7 +10,7 @@ from cbs.web.settings_api import SETTINGS_LOCK, toml_text
 TITLES = dict(zip(
     'consent ai partner world now scenes depth life more review look voice voice_input export done'.split(),
     ['はじめに', 'AI について', 'パートナーについて', '世界と名前', '今のこと', '場面の質問',
-     '深いところ', 'これまでの人生', 'もう少しだけ', '迎える前に', '見た目', '声', '声で入力', 'バックアップ', '準備ができました']))
+     '深いところ', 'これまでの人生', 'もう少しだけ', 'パートナーを迎える前に', '見た目', '声', '声で入力', 'バックアップ', '準備ができました']))
 
 
 # Author copy that belongs to a part of a screen rather than to a step of the flow.
@@ -18,15 +18,20 @@ PARTS = {'import_help': '会話の書き出し方', 'look_import_help': '取り�
 
 
 def explanation(screen, root=ROOT / 'onboarding'):
-    if screen not in TITLES and screen not in PARTS:
+    if screen == 'course':
+        name, fallback = '04b_course.md', '# パートナーの迎え方を選ぶ\n\nどちらを選んでも、パートナーを迎えたあとから追加の質問で補えます。'
+    elif screen in TITLES:
+        # Numbered in the order the screens appear, so the folder reads like the flow.
+        name, fallback = f'{list(TITLES).index(screen):02d}_{screen}.md', '# ' + TITLES[screen]
+    elif screen in PARTS:
+        name, fallback = f'{screen}.md', ''
+    else:
         raise HTTPException(404, '説明が見つかりません。')
     try:
-        # Numbered in the order the screens appear, so the folder reads like the flow.
-        name = f'{list(TITLES).index(screen):02d}_{screen}.md' if screen in TITLES else f'{screen}.md'
         raw = (root / name).read_bytes()
         text = raw.decode('utf-8-sig')
     except (OSError, UnicodeError):
-        raw, text = b'', '' if screen in PARTS else '# ' + TITLES[screen]
+        raw, text = b'', fallback
     return {'text': text, 'version': hashlib.sha256(raw).hexdigest()}
 
 

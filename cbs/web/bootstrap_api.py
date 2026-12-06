@@ -1,5 +1,6 @@
 """Browser bootstrap jobs. Generation stays private until the author confirms."""
 import asyncio
+import json
 from pathlib import Path
 from typing import Literal
 from threading import Lock
@@ -101,10 +102,23 @@ def install_bootstrap(app, base, get_pipeline, characters_root, work_root):
             return yaml.safe_load((directory / f'{name}.yaml').read_text(encoding='utf-8'))
         model, expression = read('model'), read('expression')
         confirmation = read('confirmation')
+        source = json.loads((directory / 'source' / 'input.json').read_text(encoding='utf-8'))
+        secrets = read('reveal')['secrets']
+        life = model['life_history']
+        life_known = list(dict.fromkeys(
+            item['known'] for key in ('phases', 'relationships', 'transitions', 'events')
+            for item in life[key] if item.get('known')))
+        life_secrets = list(dict.fromkeys(secret['about'] for secret in secrets if secret.get('about')))
+        if not life_secrets:
+            life_secrets = list(dict.fromkeys(
+                value for key in ('phases', 'relationships', 'transitions', 'events')
+                for item in life[key] for value in item.get('open', []) if value))
         return {'id': model['character_id'], 'name': model['display_name'],
+                'course': source.get('course', 'detailed'),
+                'life_preview': {'known': life_known, 'secrets': life_secrets},
                 'introduction': confirmation['introduction'],
                 'open_domains': [{'description': d['description']} for d in model['domains'] if d['status'] == 'open'],
-                'open_past': [{'about': s['about']} for s in read('reveal')['secrets']],
+                'open_past': [{'about': s['about']} for s in secrets],
                 'open_now': list(dict.fromkeys(confirmation['open_now'] + expression['existence']['open'])),
                 'seed_memories': [{'content': m['content']} for m in read('seed_memories')],
                 'author_review': confirmation['author_review'],
@@ -309,7 +323,7 @@ def install_bootstrap(app, base, get_pipeline, characters_root, work_root):
         source = characters_root / cid / 'source' / 'input.json'
         original = BootstrapInput.model_validate_json(source.read_text(encoding='utf-8')).answers if source.is_file() else {}
         return [q for qid, q in questions_by_group(questionnaire)['answers'].items()
-                if qid not in original and f'author:{qid}' not in prior and f'author:{qid}' not in evidence
+                if not q.get('retired') and qid not in original and f'author:{qid}' not in prior and f'author:{qid}' not in evidence
                 and not any(d.id == q['domain'] and any(ref.startswith(('author:', 'text:')) for ref in d.evidence) for d in model.domains)]
 
     @app.get('/api/characters/{cid}/augment')

@@ -62,6 +62,7 @@ def test_rewrite_once_and_commit_final_only(pipeline):
         "research_questions": [],
         "day_operations": [], "used_days": [],
         "request_operations": [],
+        "situation_update": None,
         "new_canon": [{**f, "event_date": None} for f in final["new_canon"]]}
     assert [fact["content"] for fact in pipeline.store.list_canon('fixture')] == [final["new_canon"][0]["content"]]
     assert pipeline.store.list_plans('fixture') == []

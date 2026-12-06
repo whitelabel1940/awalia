@@ -69,13 +69,13 @@ class MemoryStore:
     def memory_settings(self):
         return self.memory_config or MemoryConfig()
 
-    def _conversation(self, connection, session_id, when):
+    def _conversation(self, connection, session_id, when, *, max_size=None):
         row = connection.execute("SELECT * FROM conversations WHERE session_id=? AND status='open' ORDER BY id DESC LIMIT 1", (session_id,)).fetchone()
         if row and not connection.execute("SELECT 1 FROM turns WHERE conversation_id=? LIMIT 1", (row["id"],)).fetchone():
             connection.execute("UPDATE conversations SET started_at=?, last_activity_at=? WHERE id=?", (when, when, row["id"]))
             return row["id"]
         if row and self._expired(row, when):
-            self._close(connection, row, when)
+            self._close(connection, row, when, max_size=max_size)
             row = None
         if row is None:
             cursor = connection.execute("INSERT INTO conversations (session_id, started_at, last_activity_at) VALUES (?, ?, ?)",
@@ -91,15 +91,16 @@ class MemoryStore:
     def _chunk(self, connection, row, force=False, max_size=None):
         turns = connection.execute("SELECT id FROM turns WHERE conversation_id=? AND status='completed' AND id>? ORDER BY id",
                                    (row["id"], row["queued_through"])).fetchall()
-        size = min(self.memory_settings.max_exchanges,max_size) if max_size else self.memory_settings.max_exchanges
+        settings = self.memory_settings
+        size = min(settings.live_chunk_exchanges if max_size is None else max_size, settings.max_exchanges)
         while len(turns) >= size or (force and turns):
             chunk, turns = turns[:size], turns[size:]
             connection.execute("INSERT OR IGNORE INTO memory_jobs (conversation_id, first_turn, last_turn) VALUES (?, ?, ?)",
                                (row["id"], chunk[0]["id"], chunk[-1]["id"]))
             connection.execute("UPDATE conversations SET queued_through=? WHERE id=?", (chunk[-1]["id"], row["id"]))
 
-    def _close(self, connection, row, when):
-        self._chunk(connection, row, force=True)
+    def _close(self, connection, row, when, *, max_size=None):
+        self._chunk(connection, row, force=True, max_size=max_size)
         connection.execute("UPDATE conversations SET status='closed', closed_at=? WHERE id=?", (when, row["id"]))
 
     def prepare_conversation(self, session_id, when=None):

@@ -154,6 +154,7 @@ def test_conversation_extract_and_activity_questions(pipeline):
         c = next(c for c in s.research_candidates('fixture') if c['source_kind'] == 'conversation')
         assert c['source_ref'] == f"turn:{turn['turn_id']}"
         assert c['source_note'] == '会話の後に生まれた問い'
+    with clock.at('2026-10-26 10:00'):
         p.client.activity_responses = [{'interests': [], 'research_questions': ['活動からの問いは？']}]
         p.client.text_responses = ['考えて、別のことも知りたくなった。']
         p.client.inner_life_responses = [{'action': 'reflect', 'reason': '考える', 'topic': 'topic'}]

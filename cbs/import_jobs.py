@@ -181,7 +181,7 @@ class ImportJobs:
             db.execute('INSERT INTO sessions VALUES (?,?,?,?)',(sid,cid,conversation.title,conversation.messages[0].at))
             for user,assistant in exchanges(conversation):
                 at, end = (user or assistant).at,(assistant or user).at
-                cv = store._conversation(db,sid,at)
+                cv = store._conversation(db,sid,at,max_size=40)
                 row = db.execute('SELECT * FROM conversations WHERE id=?',(cv,)).fetchone()
                 queued_chars = db.execute('SELECT COALESCE(SUM(length(user_text)+length(assistant_text)),0) FROM turns WHERE conversation_id=? AND id>?',(cv,row['queued_through'])).fetchone()[0]
                 if queued_chars + len(user.text if user else '') + len(assistant.text if assistant else '') > 48000:
@@ -193,7 +193,7 @@ class ImportJobs:
                 db.execute('UPDATE conversations SET last_activity_at=? WHERE id=?',(end,cv))
                 store._chunk(db,db.execute('SELECT * FROM conversations WHERE id=?',(cv,)).fetchone(),max_size=40)
             for cv in db.execute("SELECT * FROM conversations WHERE session_id=? AND status='open'",(sid,)).fetchall():
-                store._close(db,cv,cv['last_activity_at'])
+                store._close(db,cv,cv['last_activity_at'],max_size=40)
             jobs = db.execute('SELECT j.* FROM memory_jobs j JOIN conversations c ON c.id=j.conversation_id WHERE c.session_id=?',(sid,)).fetchall()
             for job in jobs:
                 db.execute('INSERT INTO import_steps(job_id,item_id) VALUES (?,?)',(job['id'],item['id']))

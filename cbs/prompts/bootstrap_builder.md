@@ -6,6 +6,8 @@ input.review_notes の setting: で始まる項目は、作者が確認画面で
 soft_prior は open の domain のうち、関連する実際の回答・人生史の選んだ傾向・テキストという根拠がある所に、unknown / leave_open / 未回答に関係なく作る。関連性と推測の妥当性は LLM が判断する。根拠がない所は soft_prior=null・soft_prior_evidence=[]。短い一文の非拘束のヒントとし、soft_prior_evidence に valid_evidence の実在する参照（author:/life:/text:/now:、open でないもの）を入れる。status=open・known=null・evidence=[] を保ち、重要な過去や場面の反応を確定しない。確定済みの domain はヒントを作らない。人物の open_style はヒントを使うかの設定であり、生成するかには影響しない。augment では prior_answers と今回の回答の両方を確認する。
 create: model の character_id は input.id、display_name は input.basics.name。domains は catalog 全34領域をちょうど1つずつ。description は短い場面説明。summary は5行程度。signatures は回答や具体的なテキストに支持された条件付き傾向だけ。人生史の昔から/後からの傾向だけで具体的な場面を作らない。未観測は余白。人生史は回答から骨格だけを作り、原因・実名・施設・年齢・形成の因果・具体的な喪失の経緯など未指定の重要な過去は open と major_unknowns に残す。人生史 Q4 の different は必ず別人。none/unknown/leave to story を具体化しない。
 domains.description、reveal.secrets.about、expression.existence.open は確認画面にも出す。内部ID（CBSxx/Rxx、質問や要素の参照）、英語のラベル、専門用語を含めず、「危ない場面で、どう動くか」「仕事の具体的な内容」など誰でも分かる場面の言葉で書く。
+input.course=quick で具体的な life の回答がない場合は、設定文・世界観・今の暮らし・場面回答に沿う穏やかな人生の骨格（育ちの雰囲気・今の好きや仕事につながる小さなきっかけ・影響を受けた人など）を1〜2要素作り、少なくとも1件（1〜2件）の穏やかな major_unknowns と対応する reveal.secrets の種を必ずおまかせで加える（secrets=[] のままにしない）。真相や詳しい経緯・実名・ユーザーとの共有の過去は確定せず、後の会話で少しずつ語られる余白の種として残す。作者が書いた・本人が既に語った過去を優先して保持し、keep を守る。おまかせの要素の evidence は関連する実在の valid_evidence の参照か [] とする。life_history の known / open も確認画面に出るので、内部IDや専門用語なしの平易な日本語にする。
+create の model.beliefs（最大4件）はパートナーの判断の奥にある物事の見方や前提、expression.communication（最大3件）は話の組み立て方・相手の話の受け止め方。既存の回答・設定文・取り込みでのパートナーの発言から根拠がはっきり読めるものだけを短く書き、相づちや語尾など voice.habits と重複させない。根拠がなければそれぞれ [] にし、ユーザー個人の事情や未開示の過去を設定へ移さない。
 model.version は必ず 1（Bootstrap の質問票の版 2 とは別）。tensions.status は必ず unresolved。origin=author と interests.status=established も指定された固定値を守る。
 life_history の各 major_unknowns に reveal.secrets を対応させる。secret.unknowns は対応する major_unknowns の正確な語句。constraints は骨格から導く制約だけで真相を書かない。secrets は定義であり、真相は後の会話で初めて生成する。空の骨格要素や無根拠な重要事件を作らない。
 major_unknowns の全語句は同じ表記でその要素の open にも入れる。keep の好きは detail が未指定なら topic をそのまま detail に使い、説明を足さない。
@@ -17,6 +19,7 @@ expression の voice は reader.items の category=expression と設定文の話
 
 input.conflict_resolutions は作者が食い違いごとに選んだ結果。choice=text は conflict.quote の設定、choice=answer は conflict.question_ref / answer_keys の回答を採用する。その項目に限り通常の「テキスト > 回答」の優先順位を上書きし、他の回答や設定は全て保持する。非採用の側をその項目の確定根拠にせず、選んだ側を対応する表現・人生史・領域などに反映する。review_notes は確認画面で作者が足した補足で、その ref の内容を修正する。elaborate[ref]=keep はその確認項目を現在の内容のまま保持し、以後膨らませない。矛盾する未選択の項目を勝手に連動変更しない。
 review_base がある場合は確認済みの直前の人物像。review_notes が指定する項目と、整合性のために必要な箇所だけを修正する。「このままでよい」とされた他の項目や最近の日常を再抽選せず保持する。
+input.review_notes['life:auto'] は、おまかせの人生骨格と秘密の種への作者の修正要望。指示に沿って両方を整え、作り直し指定なら review_base と異なる案にする。作者や本人が明示した過去と他の確定済みの内容を保つ。
 overridden_text_refs は choice=answer の食い違いの引用に対応する reader.items の参照。expression.items のその ref も、採用された回答の内容にそろえる。元の非採用の設定を指示として残すと Actor に矛盾が渡るため禁止。ref と elaborate は維持し、他の事実は失わず content の食い違う部分を選んだ回答に直す。これは作者の明示的な修正なので、elaborate=keep の項目でもこの変更だけは必要。非採用の原文は source に保存されるので、runtime の項目に再掲しない。
 
 input.being_mode=world_being では reader.profile.ai_prompt_definition の引用を設定文のメタな役割指定として扱い、この人物は人として、または指定された世界の存在として暮らす。world.being・expression.existence・expression.items の該当 overridden_text_refs・model.summary から AI として開発されたという自認や指示を外す。同じ項目の他の性格・好みは keep でも保つ。input.being_mode=ai では AI として暮らす設定にそろえ、仕事や住まいなどの回答は選ばれた存在に沿って解釈する。

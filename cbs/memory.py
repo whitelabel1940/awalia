@@ -15,7 +15,8 @@ from typing import ClassVar, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from cbs import clock
-from cbs.interests import timed_interest
+from cbs.autonomy_store import thread_prompt_view
+from cbs.interests import bounded_interests, interest_prompt_view
 from cbs.runtime import read_prompt, character_prefix
 from cbs.steward import submit
 from cbs.knowing import Observation
@@ -111,6 +112,18 @@ def cosine(a, b):
     return dot / denominator if denominator and math.isfinite(denominator) and math.isfinite(dot) else 0.0
 
 
+def optional_query_vector(pipeline, text, *, role, purpose):
+    """Context ranking can fall back to saved metadata if retrieval is unavailable."""
+    try:
+        pipeline.store.require_embedding_model()
+        vectors = for_step(pipeline.client, role, purpose).embed([text], pipeline.config.models.embedding, role='query')
+        if len(vectors) == 1 and any(vectors[0]) and all(math.isfinite(n) for n in vectors[0]):
+            return vectors[0]
+    except Exception:
+        return None
+    return None
+
+
 def vector_scores(pipeline, query, values):
     """Reuse decoded float32 documents and norms; content keys invalidate edits/reindex.
 
@@ -141,9 +154,67 @@ def vector_scores(pipeline, query, values):
 
 
 class Retrieved(list):
-    def __init__(self, items=(), query_vector=None):
+    def __init__(self, items=(), query_vector=None, *, query_vectors=()):
         super().__init__(items)
-        self.query_vector = query_vector
+        self.query_vectors = tuple(query_vectors) or ((query_vector,) if query_vector is not None else ())
+        self.query_vector = self.query_vectors[0] if self.query_vectors else None
+
+
+def retrieval_queries(text, recent):
+    # Keep the newest text when unusually long messages exceed the embedding budget.
+    utterance = text[-8000:]
+    context_turns = [f"ユーザー: {t['user_text']}\nパートナー: {t['assistant_text']}" for t in recent[-2:]]
+    context = "\n".join([*context_turns, utterance])[-8000:]
+    return [context, utterance] if utterance.strip() and context != utterance else [context]
+
+
+def episode_timestamp(memory):
+    return memory.get('ended_at') or memory.get('started_at') or memory['created_at']
+
+
+def episode_recency(memory):
+    return clock.parse(episode_timestamp(memory)), memory['id']
+
+
+def today_episodes(memories, recent, limit):
+    if not limit:
+        return []
+    first = recent[0] if recent else {}
+    oldest = (first.get('user_time') or {}).get('iso') or first.get('created_at')
+    oldest = clock.parse(oldest) if oldest else None
+    today = clock.today()
+    eligible = (m for m in memories if m.get('status') != 'archived'
+                and clock.local_date(episode_timestamp(m)) == today
+                and (oldest is None or not m.get('started_at') or clock.parse(m['started_at']) < oldest))
+    return sorted(eligible, key=episode_recency, reverse=True)[:limit]
+
+
+def today_packet_memories(store, character_id, memories, recent, *, limit, exclude_ids=(), current=None):
+    """Non-private same-living-day episodes outside recent, bounded for Actor/Check."""
+    picked = today_episodes(memories, recent, limit)
+    if not picked:
+        return []
+    blocked_episodes = {
+        f['source_episode'] for f in store.list_user_facts(character_id, current_only=False)
+        if f.get('private') and not f.get('allow_mention') and f.get('source_episode') is not None
+    }
+    with store.connect() as db:
+        blocked_jobs = {r[0] for r in db.execute(
+            "SELECT DISTINCT j.id FROM memory_jobs j "
+            "JOIN situations p ON p.character_id=? AND p.private=1 AND p.turn_id IS NOT NULL "
+            "WHERE p.turn_id BETWEEN j.first_turn AND j.last_turn", (character_id,))}
+    excluded = set(exclude_ids) | blocked_episodes
+    items = [m for m in picked if m['id'] not in excluded and m.get('job_id') not in blocked_jobs]
+    items.sort(key=episode_recency)
+    result = []
+    for m in items:
+        stamp_at = m.get('started_at') or m.get('created_at')
+        entry = {'ref': f"memory:{m['id']}", 'id': m['id'],
+                 'summary': (m.get('summary') or '')[:220], 'details': (m.get('details') or '')[:500]}
+        if stamp_at:
+            entry['time'] = clock.stamp(stamp_at, current)
+        result.append(entry)
+    return result
 
 
 def timed_memory(memory, current=None):
@@ -179,7 +250,8 @@ def retrieve(pipeline, text, recent):
     interests = pipeline.store.list_interests(pipeline.config.character.id)
     foreground = {i['id'] for i in sorted((i for i in interests if i['status'] != 'fading'),
                                         key=lambda i: (-salience(i), i['id']))[:6]}
-    groups = (("memory", pipeline.store.list_memory_episodes(pipeline.config.character.id)),
+    episodes = pipeline.store.list_memory_episodes(pipeline.config.character.id)
+    groups = (("memory", episodes),
               ("fact", pipeline.store.list_user_facts(pipeline.config.character.id, current_only=True)),
               ("digest", pipeline.store.list_monthly_digests(pipeline.config.character.id)),
               ("interest", [i for i in interests if i['id'] not in foreground]))
@@ -187,11 +259,14 @@ def retrieve(pipeline, text, recent):
     if not any(items for _, items in groups):
         pipeline._memory_vectors = {}
         return Retrieved(understanding_candidates(pipeline))
-    query = "\n".join([*[f"ユーザー: {t['user_text']}\nパートナー: {t['assistant_text']}" for t in recent[-3:]], text])
-    vector = timed_embed(pipeline, [query], role="query", purpose="user_retrieval")[0]
+    queries = retrieval_queries(text, recent)
+    query_vectors = tuple(timed_embed(pipeline, queries, role="query", purpose="user_retrieval"))
+    vector = query_vectors[0]
     documents = [(prefix, memory) for prefix, memories in groups for memory in memories if memory.get('embedding')]
-    scored = [(prefix, memory, similarity) for (prefix, memory), similarity in zip(
-        documents, vector_scores(pipeline, vector, [m['embedding'] for _, m in documents]))]
+    values = [m['embedding'] for _, m in documents]
+    scores = [vector_scores(pipeline, query, values) for query in query_vectors]
+    scored = [(prefix, memory, max(similarities))
+              for (prefix, memory), similarities in zip(documents, zip(*scores))]
     non_interest = [(prefix, memory, similarity) for prefix, memory, similarity in scored if prefix != "interest"]
     total_score = sum(s for _, _, s in non_interest)
     total_count = len(non_interest)
@@ -214,6 +289,7 @@ def retrieve(pipeline, text, recent):
         return total_score / total_count if total_count else 0.0
 
     margin = archived_margin(pipeline.config)
+    today = {m['id']: m for m in today_episodes(episodes, recent, pipeline.config.memory.today_episode_max)}
     candidates = []
     for prefix, memories in groups:
         ranked = []
@@ -225,6 +301,7 @@ def retrieve(pipeline, text, recent):
                            "strength": power, "similarity": similarity, "rank": similarity * (0.5 + power)})
         selected = sorted(ranked, key=lambda m: (-m["rank"], m["id"]))[:8]
         if prefix == 'memory':
+            today.update((m['id'], m) for m in ranked if m['id'] in today)
             # A clear semantic cue already passed the archived gate above.
             # Do not let age decay and many recent records crowd it out again.
             cue = sorted((m for m in ranked if m.get('status')=='archived'),key=lambda m:(-m['similarity'],m['id']))[:2]
@@ -247,9 +324,15 @@ def retrieve(pipeline, text, recent):
     if originals:
         keep = [m for m in candidates if m['ref'].startswith('memory:')][:8-len(originals)]
         candidates = [m for m in candidates if not m['ref'].startswith('memory:')] + originals + keep
+    if today:
+        candidates_by_ref = {m['ref']: m for m in candidates}
+        for episode_id, memory in today.items():
+            ref = f'memory:{episode_id}'
+            candidates_by_ref[ref] = {**timed_memory(memory), 'ref': ref, 'retrieval_reason': 'today'}
+        candidates = list(candidates_by_ref.values())
     pipeline.store.require_embedding_model()
     candidates.extend(understanding_candidates(pipeline, vector))
-    return Retrieved(candidates, vector)
+    return Retrieved(candidates, query_vectors=query_vectors)
 
 
 def enqueue_pending(pipeline, retry=False):
@@ -377,8 +460,34 @@ def reply_candidates(pipeline, reply, packet):
     return selected
 
 
+def _episodizer_threads(threads):
+    # A paused follow-up can still be closed if the user reports its outcome.
+    candidates = [t for t in threads if t['status'] == 'open' or
+                  (t['kind'] == 'follow_up' and t['status'] in ('used', 'blocked'))]
+    candidates.sort(key=lambda t: (t['status'] != 'blocked', t['kind'] == 'follow_up',
+                                    clock.parse(t['updated_at'] or t['created_at']), t['id']), reverse=True)
+    keys = {'id', 'ref', 'kind', 'status', 'topic', 'detail', 'due_at', 'source_ref'}
+    return [{k: v for k, v in thread_prompt_view(t, detail_limit=200).items() if k in keys} for t in candidates[:40]]
+
+
+def _episodizer_facts(facts, query, *, limit=64):
+    if len(facts) <= limit:
+        return facts
+    current = clock.now()
+    since = current - timedelta(days=14)
+
+    def priority(fact):
+        at = clock.parse(fact.get('last_confirmed_at') or fact['learned_at'])
+        recent = since <= at <= current
+        vector = fact.get('embedding')
+        similarity = cosine(query, unpack_vector(vector)) if query is not None and vector and not recent else 0
+        return (recent, similarity, at, fact['importance'], fact['id'])
+
+    return sorted(facts, key=priority, reverse=True)[:limit]
+
+
 def episodize(pipeline, job, *, followups=True):
-    store = pipeline.store
+    store, cid = pipeline.store, pipeline.config.character.id
     with store.connect() as connection:
         if not connection.execute("UPDATE memory_jobs SET status='running' WHERE id=? AND status='pending' AND conversation_id IN "
                 "(SELECT c.id FROM conversations c JOIN sessions s ON s.id=c.session_id WHERE s.character_id=?)", (job["id"],pipeline.config.character.id)).rowcount:
@@ -389,24 +498,26 @@ def episodize(pipeline, job, *, followups=True):
     turns = model_turns(store, turns)
     trace, started = {}, perf_counter()
     try:
+        facts = store.list_user_facts(cid, current_only=True)
+        interests = store.list_interests(cid)
+        query = None
+        if len(facts) > 64 or len(interests) > 40:
+            text = '\n'.join((t['user_text'] or '') + '\n' + (t['assistant_text'] or '') for t in turns)
+            query = optional_query_vector(pipeline, text[-8000:], role='memory', purpose='memory')
+        selected_facts = _episodizer_facts(facts, query)
+        # A prior fading interest can still match a new mention and be reinforced.
+        selected_interests = bounded_interests(interests, query_vector=query, include_fading=True)
         context = {"conversation_id": job["conversation_id"], "turns": [timed_turn({k: v for k, v in t.items() if k != "trace_json"}) for t in turns],
-                   "current_threads": store.list_threads(pipeline.config.character.id),
-                   "private_categories": store.private_settings(pipeline.config.character.id),
-                   "private_facts_policy": store.private_context(pipeline.config.character.id),
-                   "current_user_facts": [timed_memory(f) for f in store.list_user_facts(pipeline.config.character.id, current_only=True)],
-                   "current_interests": [timed_interest(i) for i in store.list_interests(pipeline.config.character.id)]}
+                   "current_threads": _episodizer_threads(store.list_threads(cid)),
+                   "private_categories": store.private_settings(cid),
+                   "private_facts_policy": store.private_context(cid),
+                   "current_user_facts": [timed_memory(f) for f in selected_facts],
+                   "current_interests": [interest_prompt_view(i, include_time=True) for i in selected_interests]}
+        if len(selected_facts) < len(facts) or len(selected_interests) < len(interests):
+            context['existing_context_is_subset'] = True
         if not followups:
             context['import_context'] = read_prompt('import_context')
-            facts = store.list_user_facts(pipeline.config.character.id,current_only=True)
-            interests = store.list_interests(pipeline.config.character.id)
-            if len(facts)>64 or len(interests)>32:
-                query = for_step(pipeline.client, 'memory', 'memory').embed(['\n'.join(t['user_text']+'\n'+(t['assistant_text'] or '') for t in turns)],pipeline.config.models.embedding,role='query')[0]
-                def nearest(items,limit):
-                    return sorted(items,key=lambda i:(cosine(query,unpack_vector(i['embedding'])) if i.get('embedding') else 0,i['id']),reverse=True)[:limit]
-                context['current_user_facts'] = [timed_memory(f) for f in nearest(facts,64)]
-                context['current_interests'] = [timed_interest(i) for i in nearest(interests,32)]
-                context['existing_context_is_subset'] = True
-        knowing_setting = store.knowing_setting(pipeline.config.character.id)
+        knowing_setting = store.knowing_setting(cid)
         context['inference_stopped'] = bool(knowing_setting['stopped'])
         messages = [{"role": "user", "content": json.dumps(context, ensure_ascii=False)}]
         trace = {"request": {"model": pipeline.config.models.steward, "system": (read_prompt("episodizer") + character_prefix(pipeline.character, actor=True, store=pipeline.store)), "messages": messages,
@@ -607,7 +718,6 @@ def _daily_maintenance(pipeline):
     from cbs.knowing import rebuild
     trace['knowing'] = rebuild(pipeline)
     try:
-        from cbs.interests import timed_interest
         store.fade_interests(character_id, pipeline.config.memory.interest_fade_days)
         interests = store.list_interests(character_id)
         missing = [i for i in interests if not i['embedding']]
@@ -621,7 +731,7 @@ def _daily_maintenance(pipeline):
                 for item, vector in zip(missing, vectors):
                     connection.execute('UPDATE interests SET embedding=? WHERE id=?', (pack_vector(vector), item['id']))
         # Fading interests must not return to the foreground through the summary.
-        current = [timed_interest(i) for i in interests if i['status'] != 'fading']
+        current = [interest_prompt_view(i, include_time=True) for i in bounded_interests(interests)]
         messages = [{'role': 'user', 'content': json.dumps({'interests': current}, ensure_ascii=False)}]
         from cbs.display_text import display_call
         result = display_call(lambda: for_step(pipeline.client, 'memory', 'memory').generate_json(pipeline.config.models.steward, (read_prompt('now_summary') + character_prefix(pipeline.character, actor=True, store=pipeline.store)), messages, NowSummary), lambda r: [r.parsed.summary])

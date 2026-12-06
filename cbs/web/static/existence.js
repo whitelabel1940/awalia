@@ -100,8 +100,8 @@ function renderPreview(parent,preview,announce,save){
   const summary=edit('人物像の要約（1行ずつ）',preview.summary.join('\n'),4009);
   const revisionInputs={revised_items:[],revised_current_life:[]};
   for(const [key,label,description] of [
-    ['revised_items','設定文からの項目','迎えた時の設定文から抜き出していた項目です。上の欄と食い違わないよう必要に応じて書き直せます。'],
-    ['revised_current_life','今の暮らし','迎えた手順で設定していた今の暮らしの項目です。必要に応じて書き直せます。'],
+    ['revised_items','設定文からの項目','パートナーを迎えた時の設定文から抜き出していた項目です。上の欄と食い違わないよう必要に応じて書き直せます。'],
+    ['revised_current_life','今の暮らし','パートナーを迎えた時に設定していた今の暮らしの項目です。必要に応じて書き直せます。'],
   ]){
     if(!preview[key].length)continue;
     parent.append(node('h4',label),node('p',description,'small muted'));
@@ -125,7 +125,7 @@ function renderPreview(parent,preview,announce,save){
     for(const {id,content,provenance,reason} of preview.conflicting_canon){
       const label=node('label',undefined,'switch'),check=node('input'),words=node('span');
       check.type='checkbox';check.checked=true;selected.set(id,check);
-      const source=({daily_life_foundation:'暮らしの土台',daily_life:'暮らしの細部',ai_generated:'会話の記録',seed:'迎えた時の記憶'})[provenance];
+      const source=({daily_life_foundation:'暮らしの土台',daily_life:'暮らしの細部',ai_generated:'会話の記録',seed:'パートナーを迎えた時の記憶'})[provenance];
       words.append(node('span',content),node('span',[source,reason].filter(Boolean).join(' · '),'small muted'));
       label.append(check,words);records.append(label);
     }

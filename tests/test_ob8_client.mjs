@@ -39,7 +39,7 @@ for(const group of ['answers','adaptive_answers','life','now'])for(const multi o
 }
 let persona={ai_question:'honest'},writes=[];
 globalThis.fetch=async(url,options={})=>{const path=new URL(url,location.href).pathname,body=options.body?JSON.parse(options.body):null;let result;
- if(path.startsWith('/api/onboarding/'))result={text:readFileSync(new URL('../onboarding/05_scenes.md',import.meta.url),'utf8')};
+ if(path.startsWith('/api/onboarding/'))result={text:readFileSync(new URL(path.endsWith('/course')?'../onboarding/04b_course.md':'../onboarding/05_scenes.md',import.meta.url),'utf8')};
  else if(path==='/api/persona'){if(body){writes.push(body);persona=body;}result=persona;}
  else if(path==='/api/settings')result={days:{}};
  else if(path==='/api/partner/requests')result={version:1,fields:{},lines:[],limits:{max_field_chars:100,max_lines:10,max_line_chars:100}};
@@ -47,8 +47,10 @@ globalThis.fetch=async(url,options={})=>{const path=new URL(url,location.href).p
  return new Response(JSON.stringify(result));};
 const {onboardingPartner}=await import('../cbs/web/static/onboarding-partner.js');
 const data={basics:{name:'ユキ'},world:{preset:'現代日本'},persona:{ai_question:'immersive',open_style:'hinted'},now:{likes:[],life:{}},answers:{},life:{},adaptive_questions:[]};
-const flow=await onboardingPartner(root,{data,setRender(){},questions:id=>id==='scenes'?[{id:'R1',group:'answers'}]:[],question:p=>p.append(node('p','最初の質問')),renderConfirmation:(p,_onChange,row)=>{p.append(row);return new Map();}});
+const flow=await onboardingPartner(root,{data,setRender(){},likes(){},questions:id=>id==='scenes'?[{id:'R1',group:'answers'}]:[],question:p=>p.append(node('p','最初の質問')),renderConfirmation:(p,_onChange,row)=>{p.append(row);return new Map();}});
 const next=()=>root.querySelector('.wizard-actions .primary').onclick();
+await flow.go('likes');await next();assert.equal(root.querySelector('h2').textContent,'パートナーの迎え方を選ぶ');
+assert.deepEqual([...root.querySelectorAll('input[type=radio]')].map(e=>e.value),['quick','detailed']);
 await flow.go('scenes');assert.equal(root.querySelector('h2').textContent,'場面の質問');// The author's copy changes; check that its first {name} line shows the partner's name instead.
 const named=readFileSync('onboarding/05_scenes.md','utf8').split(/\r?\n/).find(l=>l.includes('{name}')).replaceAll('{name}','ユキ').replace(/^- /,'');
 assert(root.textContent.includes(named));assert(!root.textContent.includes('{name}'));
@@ -62,8 +64,8 @@ const tick=async()=>{for(let i=0;i<20;i++)await new Promise(r=>setImmediate(r));
 for(const style of [null,'hinted','free']){
  persona={ai_question:'honest',...(style?{open_style:style}:{})};root.replaceChildren();await settingsShelves(root,'ユキ');
  const control=[...root.querySelectorAll('select')].find(e=>e.closest('label').textContent.includes('決めなかった場面'));assert(control);assert.equal(control.options.length,style?2:3);assert.equal(control.value,style||'legacy');
- if(!style)assert.equal(control.selectedOptions[0].textContent,'迎えた時に質問ごとに選んだとおり');
+ if(!style)assert.equal(control.selectedOptions[0].textContent,'パートナーを迎えた時に質問ごとに選んだとおり');
  control.value=style==='hinted'?'free':'hinted';control.dispatchEvent(new window.Event('change'));await tick();assert.equal(writes.at(-1).open_style,control.value);assert.equal(control.options.length,2);assert([...root.querySelectorAll('button')].find(b=>b.textContent==='話し方とお願いを保存').hidden);assert(!control.querySelector('option[value=legacy]'));
- if(!style)assert(root.textContent.includes('迎えた時に「任せる」を選んだ場面にはヒントがありません。'));
+ if(!style)assert(root.textContent.includes('パートナーを迎えた時に「任せる」を選んだ場面にはヒントがありません。'));
 }
 console.log('PASS OB8 DOM: all question routes/default/exclusion/legacy, explanation, screen order/default/no badge/legend, confirmation edit, immediate settings and legacy transition');process.exit(0);

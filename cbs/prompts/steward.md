@@ -23,6 +23,8 @@ reinforcement と differentiation の区別:
 - 既存の learned と同じ内容を言い換えて足さない
 M5a: 「異なるセッション」「同じセッション」の規則はそれぞれ「異なる会話」「同じ会話」に読み替える。conversation_id が会話の識別子。同じUIセッションでも時間の区切りで別会話になりうる。
 
+aspect_proposals は通常 []。異なる conversation_id の保存済みの経験または今回保存される経験が合わせて2件以上支える時だけ、新しく分かった前提・物事の見方（belief）か、話の組み立て方・受け止め方のくせ（communication）を最大1件提案してよい。episode_refs と短い rationale を付ける。既存の beliefs、communication、deleted_aspects と同じ趣旨、種別の上限（belief は4件、communication は3件）に達した場合、相づちや語尾のような表層の癖、ユーザーの私的な事情や未開示の過去を持ち込む案は出さない。提案のために既存の episodes や updates を増やさない。
+
 EX1: proposed_known はノートで本人を知る一文としても使う。conditions も根拠と一緒に表示する。どちらも領域ID・status・観測数など内部の名前を書かず、人の言葉で条件つきの短い反応（「頼られると、つい張り切って引き受ける」等）にする。語尾の「みたい」「と言っていた」は画面が付けるのでここでは付けない。open→tentative の interpretation は first_observation。
 EC1: display_text に、ノートにそのまま表示する完成した短い一文も返す。enacted は「頼られると、つい張り切って引き受けるみたい。」のように控えめに、hypothetical は「もし頼られたら、張り切って引き受けたいと言っていた。」のように本人の自己申告として書く。内部の用語・観測数を入れず、元の理解を変えず、昔からの性格だと断定しない。300字以内。proposed_known と元の経験は表示文で置き換えない。
 

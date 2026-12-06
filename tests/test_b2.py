@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 import pytest
 import yaml
 
-from cbs import clock, existence
+from cbs import backup, clock, existence
 from cbs.bootstrap import ReaderCache, checked_reader, load_questionnaire, validate_package
 from cbs.bootstrap_schema import BootstrapPersona, CharacterPackage, ReaderOutput
 from cbs.character import load_character
@@ -309,5 +309,5 @@ def test_version_8_store_adds_existence_history_table(tmp_path):
         db.execute('PRAGMA user_version = 8')
     upgraded = Store(database)
     with upgraded.connect() as db:
-        assert db.execute('PRAGMA user_version').fetchone()[0] == 9
+        assert db.execute('PRAGMA user_version').fetchone()[0] == backup.SCHEMA_VERSION
         assert db.execute('SELECT COUNT(*) FROM existence_versions').fetchone()[0] == 0

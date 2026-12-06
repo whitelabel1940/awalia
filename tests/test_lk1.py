@@ -17,7 +17,7 @@ def test_old_format_migrates_only_on_save_and_preserves_accent(pipeline, tmp_pat
     path.write_text(old, encoding='utf-8')
     with TestClient(app) as web:
         meta = web.get('/api/look').json()
-        assert meta['version'] == 2 and meta['features'] == '古い補足'
+        assert meta['schema_version'] == 2 and isinstance(meta['version'], str) and meta['features'] == '古い補足'
         assert meta['person']['hair']['color'] == ''
         assert path.read_text(encoding='utf-8') == old
         meta = web.put('/api/look/meta', json={'person': {'hair': {'color': '銀色'}}}).json()

@@ -8,7 +8,7 @@ import httpx
 import openai
 
 from cbs.llm.errors import provider_error
-from cbs.llm import LLMError, LLMResult, image_messages, sanitize_content
+from cbs.llm import LLMError, LLMResult, cached_content, image_messages, sanitize_content
 
 
 # Google behind OpenRouter rejects strict schemas whose value limits multiply into too many states
@@ -52,6 +52,22 @@ class OpenAILLMClient:
 
     def sanitize_text(self, text):
         return text.replace(self._key, "[REDACTED]") if self._key else text
+
+    def _supports_cache_control(self, model):
+        return self.name == "openrouter" and self._api == "chat" and model.startswith(("google/", "anthropic/"))
+
+    def _chat_messages(self, model, messages, request):
+        safe_messages = request["messages"]
+        if not self._supports_cache_control(model):
+            return safe_messages
+        prepared = [
+            {"role": m["role"], "content": cached_content(self, m, enable_cache=True)}
+            if "cache_parts" in m else safe
+            for m, safe in zip(messages, safe_messages)
+        ]
+        if any(isinstance(m["content"], list) and any("cache_control" in part for part in m["content"]) for m in prepared):
+            request["prompt_cache"] = True
+        return prepared
 
     def generate_grounded(self, model, system, messages, *, include_domains=None):
         if not ((self.name == "openrouter" and self._api == 'chat') or (self.name == 'openai' and self._api == 'responses')):
@@ -129,19 +145,20 @@ class OpenAILLMClient:
 
     def generate_text_stream(self, model, system, messages, on_delta):
         system = self.sanitize_text(system)
-        messages = [{"role": m["role"], "content": sanitize_content(self, m["content"])} for m in messages]
-        request = {"model": model, "provider": self.name, "api": self._api, "system": system, "messages": messages, "stream": True}
+        safe_messages = [{"role": m["role"], "content": sanitize_content(self, m["content"])} for m in messages]
+        request = {"model": model, "provider": self.name, "api": self._api, "system": system, "messages": safe_messages, "stream": True}
         started, text, usage = perf_counter(), "", {}
         upstream_provider = None
         try:
             if self._api == "responses":
-                options = {"model": model, "instructions": system, "input": messages, "store": False, "stream": True}
+                options = {"model": model, "instructions": system, "input": safe_messages, "store": False, "stream": True}
                 if self._reasoning.get("actor"):
                     options["reasoning"] = {"effort": self._reasoning["actor"]}
                 response = self._client.responses.create(**options)
             else:
+                chat_messages = self._chat_messages(model, messages, request)
                 response = self._client.chat.completions.create(model=model,
-                    messages=[{"role": "system", "content": system}, *messages], stream=True,
+                    messages=[{"role": "system", "content": system}, *chat_messages], stream=True,
                     stream_options={"include_usage": True}, **self._chat_extra("actor"))
             stream = iter(response)
         except (openai.BadRequestError, NotImplementedError):
@@ -233,7 +250,8 @@ class OpenAILLMClient:
                     if response.status != 'completed' or not sources:
                         raise ValueError('Incomplete search or missing citations')
             else:
-                options = {"model": model, "messages": [{"role": "system", "content": system}, *safe_messages]}
+                chat_messages = self._chat_messages(model, messages, request)
+                options = {"model": model, "messages": [{"role": "system", "content": system}, *chat_messages]}
                 if schema:
                     # Strict structured output (OpenAI behind OpenRouter) rejects schemas whose optional
                     # fields are not all listed in "required"; convert the same way responses.parse does.

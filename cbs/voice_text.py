@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from cbs import clock
 from cbs.character import effective_persona
 from cbs.display_text import display_call
+from cbs.interests import bounded_interests, interest_prompt_view
 from cbs.llm.cost import for_step
 from cbs.runtime import character_prefix, read_prompt
 from cbs.pipeline import Check
@@ -42,10 +43,12 @@ def voice_call(pipeline, prompt, schema, context, texts, *, purpose, trace):
     context = {**context, 'private_facts_policy': store.private_context(cid)}
     persona = effective_persona(character, pipeline.config).ai_question
     requests = store.current_requests(character)
-    packet = {'world': character.world, 'expression': store.current_character(character).expression.model_dump(mode='json', by_alias=True),
+    packet = {'world': character.world, 'expression': store.current_character(character).expression.model_dump(
+                  mode='json', by_alias=True, exclude={'communication'}),
               'partner_requests': requests, 'feeling': context.get('feeling'),
               'current_life': character.expression.current_life,
-              'interests': [{k: v for k, v in i.items() if k != 'embedding'} for i in store.list_interests(cid)]}
+              'interests': [interest_prompt_view(i, include_time=True)
+                            for i in bounded_interests(store.list_interests(cid), limit=30)]}
     # Truth stays in Check only; a note cannot disclose a new secret.
     secrets = secret_states(character, store, spoilers=True)['secrets']
     secrets = [{**s, 'allowed_level': s['disclosed_level']} for s in secrets]

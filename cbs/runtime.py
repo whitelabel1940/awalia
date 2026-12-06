@@ -34,7 +34,8 @@ def character_prefix(character, *, actor=False, catalog=False, store=None):
     """Stable author prefix, optionally followed by the current DB adjustments."""
     import json
     context = {"character_id": character.model.character_id, "display_name": character.model.display_name,
-               "world": character.world, "expression": character.expression.model_dump(mode="json", by_alias=True),
+               "world": character.world,
+               "expression": character.expression.model_dump(mode="json", by_alias=True, exclude={'communication'}),
                "initial_interests": character.interests}
     if actor:
         context = {"character_summary": character.model.summary,

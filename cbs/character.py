@@ -53,6 +53,7 @@ class CharacterModel(BaseModel):
     domains: list[Domain]
     life_history: LifeHistory
     tensions: list[dict] = Field(default_factory=list)
+    beliefs: list[str] = Field(default_factory=list)
 
 
 class Voice(BaseModel):
@@ -77,6 +78,7 @@ class Expression(BaseModel):
     items: list[dict] = Field(default_factory=list)
     current_life: list[dict] = Field(default_factory=list)
     elaborate_default: Literal['keep', 'may_elaborate'] = 'may_elaborate'
+    communication: list[str] = Field(default_factory=list)
 
 
 class Character(BaseModel):

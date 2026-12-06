@@ -2,7 +2,7 @@
 from cbs.storage import pack_trace
 from cbs.llm.cost import for_step
 import argparse
-from datetime import timedelta
+from datetime import date, timedelta
 import json
 import re
 import hashlib
@@ -224,8 +224,14 @@ def gap_questions(input_data, reader, questionnaire=None):
     mentions = {m.domain: m for m in reader.mentions}
     result = []
     for group, questions in questions_by_group(questionnaire).items():
+        if input_data.course == 'quick' and group == 'life':
+            continue
         for qid, question in questions.items():
+            if question.get('retired'):
+                continue
             if group == 'answers':
+                if input_data.course == 'quick' and not question.get('quick'):
+                    continue
                 status = coverage[question['domain']]
                 if status not in ('open', 'trait_only'):
                     continue
@@ -483,13 +489,27 @@ def checked_reader(reader, text, questionnaire, decoded=None):
             domains.add(mention.domain)
     profile = reader.profile.model_copy(deep=True) if reader.profile else None
     if profile:
-        for owner, keys, prefix in ((profile, ['name', 'ai_prompt_definition'], 'profile'),
+        for owner, keys, prefix in ((profile, ['name', 'age', 'gender', 'birthday', 'ai_prompt_definition'], 'profile'),
                                     (profile.world, list(type(profile.world).model_fields), 'profile.world')):
             for key in keys:
                 value = getattr(owner, key)
                 if value and not quote_matches(value.quote, text):
                     problems.append(f'{prefix}.{key}: quote must occur in original text')
                     setattr(owner, key, None)
+        if profile.birthday:
+            birthday = profile.birthday
+            try:
+                date(2000 if birthday.year is None else birthday.year, birthday.month, birthday.day)
+            except (ValueError, OverflowError):
+                problems.append('profile.birthday: use a valid calendar date')
+                profile.birthday = None
+        likes = []
+        for index, like in enumerate(profile.likes):
+            if quote_matches(like.quote, text):
+                likes.append(like)
+            else:
+                problems.append(f'profile.likes[{index}]: quote must occur in original text')
+        profile.likes = likes
     conflicts = []
     for index, conflict in enumerate(reader.conflicts):
         answer = (decoded or {}).get(conflict.question_ref)
@@ -694,6 +714,11 @@ class Bootstrapper:
         if not text:
             return ReaderOutput()
         context = {'text': text, 'decoded_answers': decoded or {}, 'catalog': domain_catalog(),
+                   'now_life_questions': [
+                       {'ref': f'{group}:{qid}', 'scene': q['scene'],
+                        'choices': {key: label for key, label in q['choices'].items() if key not in OpenChoice}}
+                       for group, questions in questions_by_group(self.questionnaire).items() if group in ('now', 'life')
+                       for qid, q in questions.items()],
                    'conflict_resolutions': [r.model_dump() for r in resolutions or []],
                    'world': world or {}, 'ai_question': ai_question or self.config.persona.ai_question,
                    'review_notes': review_notes or {}, **(source_context or {})}
@@ -794,13 +819,15 @@ class Bootstrapper:
 
     def adaptive(self, input_data, *, existing_id=None):
         try:
+            if existing_id is None and input_data.course == 'quick':
+                return {'questions': [], 'parents': {}}
             reader = self.read(input_data)
             prior, existing = {}, {}
             if existing_id is not None:
                 character = load_character(existing_id, root=self.characters_root)
                 store = self.store if self.store is not None else Store()
                 prior = self.prior_answers(existing_id)
-                existing = {'existing_character': store.current_model(character).model_dump(mode='json'),
+                existing = {'existing_character': store.current_model(character).model_dump(mode='json', exclude={'beliefs'}),
                             'author_sources': store.author_sources(character)}
             used = {ref.removeprefix('author:') for ref in prior if ref.startswith('author:AQ')}
             used |= {q.id for q in input_data.adaptive_questions}
@@ -981,7 +1008,8 @@ class Bootstrapper:
                 valid.setdefault(ref, {'open': False, 'existing_domain': did})
         try:
             context = {'mode': 'augment', 'input': input_data.model_dump(mode='json', by_alias=True), 'decoded_answers': decoded,
-                       'valid_evidence': valid, 'prior_answers': prior, 'existing_character': model.model_dump(mode='json'),
+                       'valid_evidence': valid, 'prior_answers': prior,
+                       'existing_character': model.model_dump(mode='json', exclude={'beliefs'}),
                        'requested_domains': sorted(requested), 'author_sources': store.author_sources(character)}
             output = None
             problems = []

@@ -12,6 +12,7 @@ from cbs import clock
 from cbs.clock import iso as now
 from cbs.memory_store import MemoryStore, SCHEMA as MEMORY_SCHEMA
 from cbs.interests import InterestStore, SCHEMA as INTEREST_SCHEMA
+from cbs.aspects import AspectStore, ASPECTS_SCHEMA
 from cbs.autonomy_store import AutonomyStore, SCHEMA as AUTONOMY_SCHEMA
 from cbs.reading import ReadingStore, SCHEMA as READING_SCHEMA
 from cbs.knowing import KnowingStore, SCHEMA as KNOWING_SCHEMA
@@ -19,6 +20,7 @@ from cbs.import_store import ImportStore, SCHEMA as IMPORT_SCHEMA
 from cbs.requests import RequestStore, SCHEMA as REQUEST_SCHEMA
 from cbs.days import DaysStore, SCHEMA as DAYS_SCHEMA
 from cbs.existence import EXISTENCE_SCHEMA
+from cbs.situation import SituationStore, SCHEMA as SITUATION_SCHEMA, save_situation
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS llm_failures (
@@ -92,10 +94,11 @@ CREATE TABLE IF NOT EXISTS bootstrap_seeds (
 """
 
 
-class Store(MemoryStore, InterestStore, AutonomyStore, StorageStore, ReadingStore, KnowingStore, ImportStore, RequestStore, DaysStore):
+class Store(MemoryStore, InterestStore, AspectStore, AutonomyStore, StorageStore, ReadingStore, KnowingStore, ImportStore, RequestStore, DaysStore, SituationStore):
     def __init__(self, path: Path | None = None, memory_config=None, embedding_model=None, *, characters_root=None, current_character_id=None, config_path=None):
         from threading import Event
         self.upkeep_stop = Event()
+        self._initialize_situation_guard()
         self.memory_config = memory_config
         from cbs.config import load_config, embedding_model as model_name
         self.embedding_model = embedding_model or model_name(load_config())
@@ -143,6 +146,7 @@ class Store(MemoryStore, InterestStore, AutonomyStore, StorageStore, ReadingStor
             connection.executescript(PHOTO_SCHEMA)
             connection.executescript(MEMORY_SCHEMA)
             connection.executescript(INTEREST_SCHEMA)
+            connection.executescript(ASPECTS_SCHEMA)
             connection.executescript(AUTONOMY_SCHEMA)
             connection.executescript(READING_SCHEMA)
             connection.executescript(KNOWING_SCHEMA)
@@ -150,13 +154,16 @@ class Store(MemoryStore, InterestStore, AutonomyStore, StorageStore, ReadingStor
             connection.executescript(REQUEST_SCHEMA)
             connection.executescript(DAYS_SCHEMA)
             connection.executescript(EXISTENCE_SCHEMA)
+            connection.executescript(SITUATION_SCHEMA)
             connection.execute("UPDATE import_batches SET status='cancelled',cancel_requested=0 WHERE status IN ('running','cancelling')")
             connection.execute("CREATE TABLE IF NOT EXISTS note_entries (id INTEGER PRIMARY KEY, character_id TEXT NOT NULL, kind TEXT NOT NULL, source_id INTEGER NOT NULL, text TEXT NOT NULL, created_at TEXT NOT NULL, UNIQUE(character_id, kind, source_id))")
             self.migrate_vectors(connection, self.embedding_model)
             # A previous process may have stopped mid-job; transactions keep retries atomic.
             connection.execute("UPDATE memory_jobs SET status='pending' WHERE status='running'")
             for table, additions in {
-                "inner_states": [("current_expression", "TEXT"), ("expression_at", "TEXT")],
+                "daily_life_state": [("deferred_day", "TEXT")],
+                "autonomy_schedule": [("deferred", "INTEGER NOT NULL DEFAULT 0")],
+                "inner_states": [("current_expression", "TEXT"), ("expression_at", "TEXT"), ("status_line", "TEXT")],
                 "threads": [("direction", "TEXT NOT NULL DEFAULT ''"), ("motive", "TEXT NOT NULL DEFAULT ''"),
                             ("trigger_ref", "TEXT NOT NULL DEFAULT ''"), ("weight_at", "TEXT NOT NULL DEFAULT ''")],
                 "proactive_runs": [("want_ref", "TEXT"), ("why_now", "TEXT NOT NULL DEFAULT ''"), ("early_domain", "TEXT")],
@@ -212,7 +219,9 @@ class Store(MemoryStore, InterestStore, AutonomyStore, StorageStore, ReadingStor
         from cbs.character import load_character
         for character_id in existing_characters:
             if (characters_root / character_id / 'expression.yaml').is_file():
-                self.initialize_interests(load_character(character_id, root=characters_root))
+                character = load_character(character_id, root=characters_root)
+                self.initialize_interests(character)
+                self.initialize_aspects(character)
 
     @contextmanager
     def connect(self):
@@ -353,7 +362,7 @@ class Store(MemoryStore, InterestStore, AutonomyStore, StorageStore, ReadingStor
             connection.execute("UPDATE turns SET expression=?, trace_json=? WHERE id=?",
                                (expression, dump_trace(stored), turn_id))
 
-    def finish_post_check(self, turn_id, trace, post_check, corrections, *, request_character=None, request_config=None, request_version=0, days_context=None):
+    def finish_post_check(self, turn_id, trace, post_check, corrections, *, request_character=None, request_config=None, request_version=0, days_context=None, situation_config=None):
         """Persist delayed extraction, correction and trace together, without another turn."""
         with self.connect() as connection:
             connection.execute('BEGIN IMMEDIATE')
@@ -363,6 +372,10 @@ class Store(MemoryStore, InterestStore, AutonomyStore, StorageStore, ReadingStor
                 if step in trace:
                     stored[step] = trace[step]
             updates = self._apply_post_check(connection, turn["session_id"], turn_id, turn["character_id"], post_check, stored) if post_check else {"ledger_events": [], "canon_facts": [], "warnings": []}
+            if post_check and post_check.get('situation_update') and situation_config is not None:
+                situation_id = save_situation(connection, turn, post_check['situation_update'], situation_config)
+                if situation_id is not None:
+                    updates['situation_id'] = situation_id
             if post_check and request_character is not None:
                 updates['requests'] = self.apply_request_operations(connection, request_character, turn_id,
                     post_check.get('request_operations', []), request_config, request_version)

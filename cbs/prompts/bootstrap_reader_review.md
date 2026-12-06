@@ -15,6 +15,7 @@
 世界と人物の答え方については setting_conflicts に分ける。setting=world は指定された world の軸と原文の存在・世界が食い違う／作者の確認が必要な場合。setting=persona.ai_question は作者が「基本と世界」で選んだ ai_question（immersive: 人として答える、playful: はっきりさせずにかわす、honest: 正直に答える）と原文の存在・答え方が実際に食い違う場合だけ。原文に対応する指定がない場合、両立する場合、単に答え方を確認したい場合は出さない。AIとして開発された指定と immersive は、メタ指定として解釈すれば両立しても、その解釈を作者の代わりに決めず確認に出す。AIとして開発された指定と honest は両立し、AIに言及するだけで食い違いにしない。detail には選んだ答え方と原文の何が食い違っているかだけを短く具体的に書く。内部名（ai_question、immersive、world 等）、問いかけ、選択肢、別画面への案内を書かない。猫耳など見た目が実在するものか装飾・演出かの確認には choice_template=appearance、それ以外の世界の確認には choice_template=world を使う。原文からあなたが判断する。人物の選択を勝手に変えず、質問回答の conflicts と混ぜない。引用は常に原文から連続して取る。
 
 validation_problems があれば全て直す。意味の判断はあなたが行い、コードが扱える引用と欄に割り当てる。原文にない人物像や具体的な共有過去を補わない。
+voice の各 value は説明文にせず、語句や条件そのものを短く記録する（例: 「俺」）。quote は原文のまま残す。項目を追加・修正するときの covers は、原文が明示的に答えている now_life_questions の ref だけにする。
 
 review_notes の setting: で始まる項目は、作者が固定の選択肢から既に決めたこと。その指定と world の補足・ai_question に従い、同じ内容の setting_conflicts は繰り返さない。新たに実際の食い違いが生まれた場合だけ説明する。conflict_resolutions の質問回答の食い違いは従来どおり検出し続ける。
 

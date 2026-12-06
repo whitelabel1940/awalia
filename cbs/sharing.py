@@ -62,11 +62,14 @@ def spoken_context(pipeline, queries):
     since = (clock.now() - timedelta(days=pipeline.config.autonomy.proactive_history_days)).isoformat()
     with store.connect() as db:
         rows = [dict(r) for r in db.execute(
-            "SELECT t.id,t.kind,t.user_text,t.assistant_text,COALESCE(t.assistant_at,t.created_at) AS spoken_at "
+            "SELECT t.id,t.kind,substr(t.user_text,1,800) AS user_text,substr(t.assistant_text,1,800) AS assistant_text,"
+            "COALESCE(t.assistant_at,t.created_at) AS spoken_at "
             "FROM turns t JOIN sessions s ON s.id=t.session_id WHERE s.character_id=? AND t.status='completed' "
             "AND t.assistant_text IS NOT NULL AND t.assistant_text!='' "
             "AND julianday(COALESCE(t.assistant_at,t.created_at))>=julianday(?) "
-            "AND julianday(COALESCE(t.assistant_at,t.created_at))<=julianday(?) ORDER BY t.id",
+            "AND julianday(COALESCE(t.assistant_at,t.created_at))<=julianday(?) AND NOT EXISTS "
+            "(SELECT 1 FROM situations p WHERE p.character_id=s.character_id AND p.turn_id=t.id AND p.private=1) "
+            "ORDER BY t.id",
             (cid, since, clock.iso()))]
     def content(t):
         return t['user_text'] + '\n' + t['assistant_text']

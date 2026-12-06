@@ -4,7 +4,7 @@ import {createRequire} from 'node:module';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 const mode=process.argv[2];
-if(!mode){for(const variant of ['flow','more','skip','import','revise','no-conflicts','retry'])execFileSync(process.execPath,[fileURLToPath(import.meta.url),variant],{stdio:'inherit'});process.exit(0);}
+if(!mode){for(const variant of ['flow','more','skip','import','revise','no-conflicts','retry','quick','profile-refresh'])execFileSync(process.execPath,[fileURLToPath(import.meta.url),variant],{stdio:'inherit'});process.exit(0);}
 const require=createRequire(import.meta.url),{JSDOM}=require('../.tmp/m9b_dom/node_modules/jsdom');
 const dom=new JSDOM(readFileSync(new URL('../cbs/web/static/wizard.html',import.meta.url),'utf8'),{url:'http://127.0.0.1/wizard'});
 for(const k of ['window','document','location','history','localStorage','sessionStorage'])globalThis[k]=dom.window[k];
@@ -14,12 +14,27 @@ const q=(id,group,section)=>({id,group,section,domain:'R01',scene:`場面 ${id}`
 const nowQuestions=[q('L1now','now','now_life')];
 if(mode==='no-conflicts')nowQuestions.push(q('L2now','now','now_life'));
 const questions=[...nowQuestions,q('R1','answers','relationship'),q('R2','answers','relationship'),q('A1','answers','depth'),q('Q1','life','life')];
+const quickRelations=['R1','R4','R5','R6','R8','R9'],quickDepth=['Q7','Q9','Q11'];
+if(mode==='quick'){
+  questions.find(q=>q.id==='R1').quick=true;
+  questions.push(...quickRelations.slice(1).map(id=>({...q(id,'answers','relationship'),quick:true})),
+    ...quickDepth.map(id=>({...q(id,'answers','depth'),quick:true})));
+}
 const conflict={setting:'world',topic:'世界',quote:'空を飛ぶ島',detail:'世界の設定を確かめてください。'};
 const plan={questions,reader:{items:[],setting_conflicts:[conflict],voice:{}},coverage:{R01:'open'},confirmation_required:[],warnings:[]};
 if(mode==='no-conflicts'){plan.reader.setting_conflicts=[];Object.assign(questions[0],{choices:{...questions[0].choices,B:'あなたと暮らしている'},contact_choices:{B2:['B'],default:['A']}});}
+if(['quick','profile-refresh'].includes(mode))plan.reader.setting_conflicts=[];
 const cfg={ai_ready:true,connection_verified:true,models:{},simple:{},llm:{providers:{}},keys:{},onboarding:{actor_choices:{}},advanced_presets:[]};
 const result={name:'ユキ',introduction:'紹介',open_domains:[],open_past:[],open_now:[],seed_memories:[],author_review:[]};
 if(mode==='revise')result.author_review=[{ref:'review:1',supplemented:'暮らし',based_on:'世界の設定'}];
+if(mode==='quick')Object.assign(result,{course:'quick',life_preview:{known:['昔、花の絵を描いた。'],secrets:['絵を始めた理由。']},open_past:[{about:'絵を始めた理由。'}]});
+const quoted=value=>({value});
+const profiles={
+  '最初の設定':{name:quoted('ユキ'),age:quoted('24歳'),gender:quoted('女性'),birthday:{month:4,day:5},
+    world:{contact:quoted('B2'),being:quoted('人間')},likes:[{topic:'紅茶',detail:'熱い紅茶'},{topic:'散歩'},{topic:'地図'}]},
+  '新しい設定':{name:quoted('ユキ'),age:quoted('25歳'),birthday:{month:6,day:7},
+    world:{preset:quoted('近未来'),era:quoted('西暦2100年'),reality:quoted('SF')},likes:[{topic:'紅茶',detail:'ミルクティー'},{topic:'散歩'},{topic:'星を見ること'}]}
+};
 let failConfirm=true;
 let failedCreate=false,failedRevise=false,planCalls=0,failedAdaptive=false;
 let releaseAdaptive;
@@ -29,10 +44,11 @@ globalThis.fetch=async(path,options={})=>{
   else if(route==='/api/settings')value=cfg;
   else if(route==='/api/look')value={person:{},image:{},expressions:[]};
   else if(route==='/api/onboarding/state')value={consent:{at:'test'}};
+  else if(route==='/api/onboarding/course')value={text:readFileSync(new URL('../onboarding/04b_course.md',import.meta.url),'utf8')};
   else if(route.startsWith('/api/onboarding/'))value={text:`# ${route.split('/').at(-1)}\n\n{name}の説明`};
-  else if(route==='/api/bootstrap/questionnaire')value={questionnaire:{common_choices:{leave_open:'あなたのパートナーに任せる'},sections:[{id:'now_life',questions:nowQuestions}]}};
-  else if(route==='/api/bootstrap/plan'){planCalls++;if(mode==='stop'&&[1,4].includes(planCalls)){value={id:'failed',status:'failed',stage:'reading'};}else value={id:'plan',status:'done',result:plan};}
-  else if(route==='/api/bootstrap/read')value={id:'read',status:'done',result:{...plan,reader:{...plan.reader,profile:{name:{value:'読んだ名前'},world:{region:{value:'異世界'}}},voice:{first_person:{value:'ぼく'}}}}};
+  else if(route==='/api/bootstrap/questionnaire')value={questionnaire:{common_choices:{leave_open:'あなたのパートナーに任せる'},sections:[{id:'now_life',questions:nowQuestions},{id:'relationship',questions:questions.filter(q=>q.section==='relationship')},{id:'depth',questions:questions.filter(q=>q.section==='depth')}]}};
+  else if(route==='/api/bootstrap/plan'){planCalls++;if(mode==='stop'&&[1,4].includes(planCalls)){value={id:'failed',status:'failed',stage:'reading'};}else value={id:'plan',status:'done',result:body.course==='quick'?{...plan,questions:questions.filter(q=>q.group==='now'||q.quick)}:plan};}
+  else if(route==='/api/bootstrap/read')value={id:'read',status:'done',result:{...plan,reader:{...plan.reader,profile:profiles[body.text]||{name:{value:'読んだ名前'},world:{region:{value:'異世界'}}},voice:{first_person:{value:'ぼく'}}}}};
   else if(route==='/api/bootstrap/adaptive'&&mode==='stop'&&!failedAdaptive){failedAdaptive=true;value={id:'failed',status:'failed',stage:'questions'};}
   else if(route==='/api/bootstrap/adaptive'){if(mode==='skip')await new Promise(r=>releaseAdaptive=r);value={id:'adaptive',status:'done',result:{questions:['more','skip'].includes(mode)?[{...q('AQ1','adaptive_answers','more'),parent_question:'author:R1'}]:[],parents:{}}};}
   else if(route==='/api/bootstrap/create'||route.endsWith('/revise')){
@@ -49,7 +65,8 @@ globalThis.fetch=async(path,options={})=>{
 const tick=async()=>{for(let i=0;i<30;i++)await new Promise(r=>setImmediate(r));};
 async function click(label){const b=[...root.querySelectorAll('button')].find(e=>e.textContent===label);assert(b,`Missing ${label}: ${root.textContent}`);await b.onclick();await tick();}
 async function next(){const b=root.querySelector('.wizard-actions>.primary');assert(b,root.textContent);await b.onclick();await tick();}
-function input(label,value){const l=[...root.querySelectorAll('label.f')].find(e=>e.firstChild.textContent===label||e.querySelector('[aria-label]')?.getAttribute('aria-label')===label);assert(l,`Missing field ${label}`);const e=l.querySelector('input,textarea');e.value=value;e.dispatchEvent(new window.Event('input'));}
+function fieldFor(label){const l=[...root.querySelectorAll('label.f')].find(e=>e.firstChild.textContent===label||e.querySelector('[aria-label]')?.getAttribute('aria-label')===label);assert(l,`Missing field ${label}`);return l.querySelector('input,textarea');}
+function input(label,value){const e=fieldFor(label);e.value=value;e.dispatchEvent(new window.Event('input'));}
 async function choose(value){const e=[...root.querySelectorAll('input[type=radio]')].find(e=>e.value===value);assert(e,`Missing radio ${value}`);e.checked=true;e.dispatchEvent(new window.Event('change'));await tick();}
 async function heading(prefix){const b=[...root.querySelectorAll('button[aria-expanded]')].find(b=>b.textContent.startsWith(prefix));assert(b,prefix);await b.onclick();await tick();}
 const last=route=>calls.filter(c=>c.route===route).at(-1);
@@ -58,6 +75,25 @@ assert(root.textContent.includes('partner'));assert(!root.querySelector('.chapte
 await next();assert(root.textContent.includes('持っているものはありますか？'));assert.equal(root.querySelectorAll('select').length,0);
 // All four branches are cards; profile reading still feeds the existing fields.
 assert.equal(root.querySelectorAll('input[type=radio]').length,4);
+if(mode==='profile-refresh'){
+  await choose('text');await next();input('設定文（任意）','最初の設定');await next();await next();
+  await heading('世界観');assert(root.querySelector('input[value="現代日本"]').checked,'contact and being alone preserve the default preset');
+  await heading('あなたとの接点');assert(root.querySelector('input[value=B2]').checked);
+  await heading('年齢・性別');assert.equal(fieldFor('年齢').value,'24歳');assert.equal(fieldFor('性別').value,'女性');
+  assert.equal(fieldFor('月').value,'4');assert.equal(fieldFor('日').value,'5');input('年齢','31歳');input('日','9');
+  await next();await next();await next();await next();
+  assert.equal(fieldFor('好きなこと').value,'紅茶');assert.equal(fieldFor('補足（任意）').value,'熱い紅茶');input('補足（任意）','自分で書いた好み');
+  await [...root.querySelectorAll('button')].filter(b=>b.textContent==='外す')[1].onclick();await tick();
+  for(let i=0;i<6;i++)await click('戻る');
+  input('設定文（任意）','新しい設定');await next();await next();
+  await heading('世界観');assert(root.querySelector('input[value="近未来"]').checked,'explicit preset wins over era and reality axes');
+  await heading('年齢・性別');assert.equal(fieldFor('年齢').value,'31歳');assert.equal(fieldFor('性別').value,'');
+  assert.equal(fieldFor('月').value,'4');assert.equal(fieldFor('日').value,'9');
+  await next();await next();await next();await next();
+  assert.deepEqual([...root.querySelectorAll('.srow input:not([type=radio])')].map(e=>e.value),['紅茶','自分で書いた好み','星を見ること','']);
+  assert.equal(last('/api/bootstrap/plan').body.world.reality,'SF');
+  console.log('PASS OB9 Reader DOM: explicit and default presets, manual edits and removal survive refreshed text');process.exit(0);
+}
 if(mode==='import'){
   await choose('log');await next();assert(root.querySelector('input[type=file]'));assert(root.textContent.includes('あなたについてのことや、お願い'));
   await click('会話ファイルなしで人物像づくりへ');assert(root.textContent.includes('取り込みが完了'));assert(!root.querySelector('.primary').disabled);await next();assert(root.textContent.includes('world'));await click('戻る');assert(root.querySelector('input[type=file]'));await click('戻る');assert(root.textContent.includes('持っているものはありますか？'));
@@ -75,7 +111,7 @@ await choose('その他');input('どんな世界ですか','水に浮かぶ街')
 await heading('年齢・性別');input('年齢','200歳');input('性別','未定');input('月','2');input('日','29');
 await heading('返答の長さ');input('会話のルール（1行にひとつ）','短く話す\n絵文字を使わない');await next();input('あなたの名前','アキ');await heading('あなたの誕生日');input('月','11');input('日','1');input('年（任意）','2000');await heading('知っておいてほしいこと');input('知っておいてほしいこと','紅茶が好き');
 await click('戻る');assert(root.textContent.includes('200歳'));assert(root.textContent.includes('水に浮かぶ街'));await next();assert(root.textContent.includes('紅茶が好き'));await next();
-assert(root.textContent.includes('パートナーとあなたの確認'));assert(!root.textContent.includes('項目ごとに、どの内容で迎えるか'));assert(root.textContent.includes('決めていない項目は'));assert(!root.textContent.includes('指定なし'));assert(root.querySelector('.onboarding-summary'));
+assert(root.textContent.includes('パートナーとあなたの確認'));assert(!root.textContent.includes('項目ごとに、どの内容でパートナーを迎えるか'));assert(root.textContent.includes('決めていない項目は'));assert(!root.textContent.includes('指定なし'));assert(root.querySelector('.onboarding-summary'));
 const ageRow=[...root.querySelectorAll('.summary-row')].find(p=>p.textContent.startsWith('年齢・性別・誕生日'));await ageRow.querySelector('button').onclick();await tick();assert(root.querySelector('input').value==='200歳','edit opens the selected accordion item');await next();await next();assert(root.textContent.includes('パートナーとあなたの確認'));
 await next();if(mode==='stop'){assert(root.textContent.includes('読み取りで止まりました。下の「もう一度試す」から'),'a stopped read offers a retry in place');assert(root.textContent.includes('パートナーとあなたの確認'));await click('もう一度試す');}assert(root.textContent.includes('now'));assert(!root.textContent.includes('世界の設定を確かめてください'));
 if(mode==='no-conflicts'){
@@ -91,7 +127,42 @@ if(mode==='no-conflicts'){
   assert(root.textContent.includes('場面 L1now'));assert(root.textContent.includes('あなたと暮らしている'));assert(!root.textContent.includes('話を聞く'));assert(!root.querySelector('input[value=A]'));
   assert(root.querySelector('input[value=leave_open]').checked,'the stale answer was dropped');
   await next();assert(root.textContent.includes('場面 L2now'));assert(!root.querySelector(lifeDiagram));
-  await click('この章の残りは決めずに進む');}else {await next();await click('好きなことを追加');await click('戻る');await click('飛ばす');}assert(root.textContent.includes('scenes'));await next();assert(root.textContent.includes('決めなかった場面'));await next();assert(root.textContent.includes('場面 R1'));assert.equal(root.querySelector('.chapter-caption').textContent,'場面の質問2 / 3AI に相談','the explanation is the first page of its part');await choose('A');await next();assert(root.textContent.includes('場面 R2'));await click('戻る');assert(root.querySelector('input[value=A]').checked);await next();
+  await click('この章の残りは決めずに進む');}else {await next();await click('好きなことを追加');await click('戻る');await click('飛ばす');}
+assert.equal(root.querySelector('h2').textContent,'パートナーの迎え方を選ぶ');
+assert(root.textContent.includes('どちらを選んでも、パートナーを迎えたあとから追加の質問で補えます。'));
+assert(!root.querySelector('.badge'));assert(!root.querySelector('input:checked'));
+if(mode==='quick'){
+  await choose('detailed');await next();await next();await next();await next();
+  assert(root.textContent.includes('場面 R2'));await choose('A');
+  for(let i=0;i<4;i++)await click('戻る');
+  assert.equal(root.querySelector('h2').textContent,'パートナーの迎え方を選ぶ');
+}
+await choose(mode==='quick'?'quick':'detailed');await next();
+if(mode==='quick'){
+  assert(root.textContent.includes('scenes'));await next();assert(root.textContent.includes('決めなかった場面'));await next();
+  for(const id of quickRelations){assert(root.textContent.includes(`場面 ${id}`));await next();}
+  assert(root.textContent.includes('depth'));await next();
+  for(const id of quickDepth){assert(root.textContent.includes(`場面 ${id}`));await next();}
+  assert(root.textContent.includes('まとめができました'));assert(!last('/api/bootstrap/adaptive'));
+  const created=last('/api/bootstrap/create').body;
+  assert.equal(created.course,'quick');assert.deepEqual(Object.keys(created.answers),[...quickRelations,...quickDepth]);
+  assert.deepEqual(created.life,{});assert.deepEqual(created.adaptive_questions,[]);await next();
+  const details=[...root.querySelectorAll('details')].find(d=>d.firstChild.textContent.includes('ネタバレ'));
+  assert(details&&!details.open);assert(root.textContent.includes('開かずにそのままパートナーを迎えても大丈夫です'));
+  assert.equal([...root.querySelectorAll('li')].filter(e=>e.textContent==='絵を始めた理由。').length,1);
+  assert.deepEqual([...details.querySelectorAll('li')].map(e=>e.textContent),[...result.life_preview.known,...result.life_preview.secrets]);
+  assert(details.textContent.includes('大まかな流れ')&&details.textContent.includes('これから語られていくこと'));
+  assert(details.querySelector('.row button'));
+  assert(details.querySelector('textarea').placeholder.includes('例：'));
+  details.open=true;
+  await click('直したいことを書く');input('どう直したいか','花の種類を決めたい');
+  assert.equal(root.querySelector('.wizard-actions>.primary').textContent,'補足を反映して確認する');await next();
+  const revise='/api/bootstrap/jobs/draft/revise';assert.equal(last(revise).body.review_notes['life:auto'],'花の種類を決めたい');await next();
+  await click('おまかせの過去を作り直す');assert.match(last(revise).body.review_notes['life:auto'],/別の案に作り直し/);
+  await next();assert.equal(root.querySelector('.wizard-actions>.primary').textContent,'この内容でパートナーを迎える');
+  console.log('PASS OB9 quick DOM: 9 scenes, no life questions or adaptive call, collapsed preview, edit and regenerate');process.exit(0);
+}
+assert(root.textContent.includes('scenes'));await next();assert(root.textContent.includes('決めなかった場面'));await next();assert(root.textContent.includes('場面 R1'));assert.equal(root.querySelector('.chapter-caption').textContent,'場面の質問2 / 3AI に相談','the explanation is the first page of its part');await choose('A');await next();assert(root.textContent.includes('場面 R2'));await click('戻る');assert(root.querySelector('input[value=A]').checked);await next();
 await click('この章の残りは決めずに進む');assert(root.textContent.includes('depth'));await click('飛ばす');assert(root.textContent.includes('life'));await click('飛ばす');assert(root.textContent.includes('more'));
 assert(last('/api/bootstrap/adaptive'),'adaptive starts on the explanation');
 if(mode==='stop'){await tick();assert(root.textContent.includes('質問の生成で止まりました'),'stopped extra questions say so on the explanation');await click('もう一度試す');}
@@ -108,7 +179,7 @@ const speaking=[...root.querySelectorAll('h3')].find(h=>h.textContent==='話し�
 assert.deepEqual([...speaking.querySelectorAll('.summary-row > span')].slice(-2).map(e=>e.textContent),['「AI なの？」への答え方','決めなかった場面']);
 const reviewCard=()=>[...root.querySelectorAll('h3')].find(h=>h.textContent==='AI が補った部分の確認')?.parentElement;
 assert.equal(!!reviewCard(),mode==='revise');
-if(mode==='revise'){assert(reviewCard().textContent.includes('AI が補ったこと: 暮らし'));assert(reviewCard().textContent.includes('もとにした情報: 世界の設定'));assert(reviewCard().textContent.includes('この内容でよいですか？'));assert(reviewCard().textContent.includes('直したいことを書く'));await choose('supplement');input('どう直したいか','暮らしを補足');assert.equal(root.querySelector('.wizard-actions>.primary').textContent,'補足を反映して確認する');await next();assert(calls.some(c=>c.route.endsWith('/revise')));assert.equal(last('/api/bootstrap/jobs/draft/revise').body.review_notes['review:1'],'暮らしを補足');assert(root.textContent.includes('人物像の生成'));assert.equal(calls.filter(c=>c.route.endsWith('/revise')).length,1);await click('もう一度まとめる');assert(root.textContent.includes('まとめができました'));await next();assert.equal(root.querySelector('.wizard-actions>.primary').textContent,'この内容で迎える');assert.equal(calls.filter(c=>c.route.endsWith('/revise')).length,2);assert.equal(reviewCard(),undefined);}
+if(mode==='revise'){assert(reviewCard().textContent.includes('AI が補ったこと: 暮らし'));assert(reviewCard().textContent.includes('もとにした情報: 世界の設定'));assert(reviewCard().textContent.includes('この内容でよいですか？'));assert(reviewCard().textContent.includes('直したいことを書く'));await choose('supplement');input('どう直したいか','暮らしを補足');assert.equal(root.querySelector('.wizard-actions>.primary').textContent,'補足を反映して確認する');await next();assert(calls.some(c=>c.route.endsWith('/revise')));assert.equal(last('/api/bootstrap/jobs/draft/revise').body.review_notes['review:1'],'暮らしを補足');assert(root.textContent.includes('人物像の生成'));assert.equal(calls.filter(c=>c.route.endsWith('/revise')).length,1);await click('もう一度まとめる');assert(root.textContent.includes('まとめができました'));await next();assert.equal(root.querySelector('.wizard-actions>.primary').textContent,'この内容でパートナーを迎える');assert.equal(calls.filter(c=>c.route.endsWith('/revise')).length,2);assert.equal(reviewCard(),undefined);}
 await next();assert(root.textContent.includes('追加の保存が途中です。下の「もう一度試す」から'),'a failed save offers a retry in place');assert(!root.textContent.includes('AI の設定を見直す'));assert(root.textContent.includes('あなたのこと: 紅茶が好き'));await click('もう一度試す');assert(root.textContent.includes('look'));
 const confirms=calls.filter(c=>c.route.endsWith('/confirm'));assert.equal(confirms.length,2);assert.deepEqual(confirms[0].body,confirms[1].body);assert.equal(confirms[0].body.user_name,'アキ');assert.equal(confirms[0].body.days[0].kind,'partner_birthday');assert.deepEqual(confirms[0].body.about_keys,['0']);assert.equal(calls.filter(c=>c.route==='/api/bootstrap/create').length,mode==='retry'?2:1);
 assert.equal(confirms[0].body.days[1].kind,'user_birthday');assert.equal(confirms[0].body.days[1].year,2000);assert.deepEqual(confirms[0].body.rules,['短く話す','絵文字を使わない']);

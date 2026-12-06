@@ -1,4 +1,4 @@
-import {node,partnerId} from './ui.js';
+import {node,lookAsset} from './ui.js';
 
 export function partnerHeader(parent,note,look={}){
   const header=node('header',undefined,'note-header ribbon-background'),visual=node('div',undefined,'note-portrait');
@@ -18,7 +18,7 @@ export function partnerHeader(parent,note,look={}){
     visual.classList.toggle('note-symbol',!slot);
     if(!slot){visual.replaceChildren();visual.setAttribute('role','img');visual.setAttribute('aria-label','Awaliaのシンボル');return;}
     const img=node('img');img.alt=slot==='cover'?`${note.name}の暮らし`:`${note.name}の表情`;
-    img.src=`/looks/${encodeURIComponent(partnerId)}/${slot}?v=${Date.now()}`;
+    img.src=lookAsset(slot);
     img.onerror=show;
     visual.replaceChildren(img);
   }

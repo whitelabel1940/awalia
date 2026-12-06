@@ -23,12 +23,16 @@ class LLMResult:
     def trace(self) -> dict:
         details = self.usage.get("input_tokens_details") or self.usage.get("prompt_tokens_details")
         cached = details.get("cached_tokens", 0) if isinstance(details, dict) else 0
+        request = self.raw_request
+        messages = request.get("messages") or []
+        if any("cache_parts" in m for m in messages):
+            request = {**request, "messages": [{"role": m["role"], "content": m["content"]} for m in messages]}
         return {
             "queries": self.queries, "sources": self.sources,
             "model": self.model, "latency_ms": self.latency_ms, "usage": self.usage,
             "upstream_provider": self.upstream_provider,
             "cached_tokens": self.usage.get("cached_content_token_count", cached),
-            "request": safe_content(self.raw_request),
+            "request": safe_content(request),
             "response": {"text": self.text, "parsed": self.parsed.model_dump(mode="json") if self.parsed else None},
         }
 
@@ -49,6 +53,17 @@ def sanitize_content(client, value):
     if isinstance(value, str):
         return client.sanitize_text(value)
     return [{**part, **({'text': client.sanitize_text(part['text'])} if 'text' in part else {})} for part in value]
+
+
+def cached_content(client, message, *, enable_cache):
+    parts = message.get("cache_parts")
+    if enable_cache and isinstance(parts, tuple) and len(parts) == 2 and all(isinstance(p, str) and p for p in parts):
+        stable, turn = parts
+        return [
+            {"type": "text", "text": client.sanitize_text(stable), "cache_control": {"type": "ephemeral"}},
+            {"type": "text", "text": client.sanitize_text(turn)},
+        ]
+    return sanitize_content(client, message["content"])
 
 
 def image_messages(text, images):

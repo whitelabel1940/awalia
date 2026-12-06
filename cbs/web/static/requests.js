@@ -15,7 +15,7 @@ export async function requestSettings(parent, name, {extra,afterSave}={}) {
     area.before(help);area.setAttribute('aria-describedby',help.id);
     area.placeholder='これからも続けてほしいことを1行に1件\n例：絵文字を使わない\n相談には先に結論から答える';
     box.append(node('p',`最大${state.limits.max_lines}件・1行${state.limits.max_line_chars}文字まで。`,'small muted'));
-    const info=state.updated_at?`${new Date(state.updated_at).toLocaleString('ja-JP')} · ${state.source==='conversation'?'会話で':state.source==='import'?'取り込み':state.source==='undo'?'一つ前に戻しました':'設定で'}`:'迎えた時の話し方です。';
+    const info=state.updated_at?`${new Date(state.updated_at).toLocaleString('ja-JP')} · ${state.source==='conversation'?'会話で':state.source==='import'?'取り込み':state.source==='undo'?'一つ前に戻しました':'設定で'}`:'パートナーを迎えた時の話し方です。';
     box.append(node('p',info,'small muted'));
     extra?.(box);
     const buttons=node('div',undefined,'row');box.append(buttons,status);

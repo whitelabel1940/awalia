@@ -7,6 +7,7 @@ from typing import ClassVar
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from cbs.interests import bounded_interests, interest_prompt_view
 from cbs.runtime import read_prompt, character_prefix
 
 
@@ -78,7 +79,8 @@ def generate_truth(character, store, client, config, secret_id, *, replace=False
         return {"secret_id": secret_id, "generated": False}
     context = {"author_sources": store.author_sources(character), "world": character.world, "secret": definition.model_dump(),
                "life_history": store.current_model(character).life_history.model_dump(mode="json"),
-               "interests": [{k: v for k, v in i.items() if k != "embedding"} for i in store.list_interests(character.model.character_id)],
+               "interests": [interest_prompt_view(i)
+                             for i in bounded_interests(store.list_interests(character.model.character_id), limit=30)],
                "canon_facts": store.list_canon(character.model.character_id),
                "other_secrets": [{"secret_id": s["secret_id"], "truth": s["truth"]} for s in existing
                                  if s["secret_id"] != secret_id]}

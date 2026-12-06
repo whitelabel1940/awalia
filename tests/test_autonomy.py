@@ -397,7 +397,8 @@ def test_activity_and_opening_endpoints_and_character_isolation(pipeline):
         response = web.post('/api/proactive/opening', json={'session_id': sid})
         assert response.status_code == 200 and not response.json()['speak']
         data = web.get('/api/activity').json()
-        assert set(data) == {'threads', 'activities', 'decisions', 'budget', 'opening_decisions'}
+        assert set(data) == {'threads', 'activities', 'decisions', 'budget', 'opening_decisions',
+                             'current_situation', 'situations'}
         assert web.post('/api/proactive/opening', json={'session_id': 'missing'}).status_code == 404
         other = pipeline.store.create_session('other')['id']
         assert web.post('/api/proactive/opening', json={'session_id': other}).status_code == 404

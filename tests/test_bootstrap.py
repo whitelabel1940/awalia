@@ -117,6 +117,14 @@ def test_status_counts_questions_not_multiple_choices():
     assert expected_status(['author:R1'], valid) == 'open'
 
 
+def test_retired_a4_answer_still_decodes_as_evidence():
+    data = minimal_input().model_copy(update={'answers': {'A4': ['A', 'B']}})
+    decoded = decode_answers(data, load_questionnaire())
+    assert decoded['author:A4']['domain'] == 'CBS21'
+    assert decoded['author:A4']['answer'] == ['A', 'B']
+    assert expected_status(['author:A4'], decoded) == 'supported'
+
+
 def test_package_validation_status_dates_refs_unknowns_and_keep():
     data = minimal_input().model_copy(update={'answers': {'R1': ['A']}})
     package = package_data(data)

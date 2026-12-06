@@ -6,7 +6,7 @@ import json
 from threading import Condition, Thread
 from time import sleep
 
-from cbs.memory import _source_vectors, cached_source_vectors, cosine
+from cbs.memory import _source_vectors, cached_source_vectors, cosine, episode_recency, retrieval_queries
 from cbs.timing import embed
 
 
@@ -130,18 +130,22 @@ def cap_candidates(pipeline, candidates, text, recent, retrieved):
     # Check shares this durable cache. Only the background worker may fill it.
     documents = source_documents(pipeline,[m for m in items if 'similarity' not in m])
     vectors = cached_source_vectors(pipeline, documents)
-    missing = [entry for entry in documents if entry[3] not in vectors]
+    # Unindexed episodes can enter through today's allotment without a new embedding call.
+    missing = [entry for entry in documents
+               if entry[3] not in vectors and entry[1].get('retrieval_reason') != 'today']
     if missing:
         pipeline._embedding_warmer.request(missing)
     if len(items) <= cfg.candidate_max:
         return items
-    vector = getattr(retrieved, 'query_vector', None)
-    if vector is None:
-        query = '\n'.join([*[f"ユーザー: {t['user_text']}\nパートナー: {t['assistant_text']}" for t in recent[-3:]], text])
-        vector = embed(pipeline, [query], role='query', purpose='candidate_cap')[0]
+    query_vectors = getattr(retrieved, 'query_vectors', ())
+    if not query_vectors:
+        vector = getattr(retrieved, 'query_vector', None)
+        query_vectors = (vector,) if vector is not None else embed(
+            pipeline, retrieval_queries(text, recent), role='query', purpose='candidate_cap')
     # The same durable document cache used by Check. Dates/rank are supplied
     # after selection, so elapsed labels never cause document re-embedding.
-    similarity = {m['ref']: cosine(vector, vectors[key]) for _,m,_,key in documents if key in vectors}
+    similarity = {m['ref']: max(cosine(query, vectors[key]) for query in query_vectors)
+                  for _,m,_,key in documents if key in vectors}
     similarity.update({m['ref']:m['similarity'] for m in items if 'similarity' in m})
     uncached = {m['ref'] for _,m,_,_ in missing}
     def rank(m):
@@ -156,8 +160,14 @@ def cap_candidates(pipeline, candidates, text, recent, retrieved):
             group.sort(key=lambda m:(m.get('status') != 'archived', *rank(m)))
         else:
             group.sort(key=rank)
-        selected.extend(group[:minimum])
+        slots = min(minimum, cfg.candidate_max - len(selected))
+        selected.extend(group[:slots])
     chosen = {m['ref'] for m in selected}
+    today_slots = min(cfg.today_episode_max, cfg.candidate_max - len(selected))
+    if today_slots:
+        today = (m for m in items if m['ref'] not in chosen and m.get('retrieval_reason') == 'today')
+        selected.extend(sorted(today, key=episode_recency, reverse=True)[:today_slots])
+        chosen = {m['ref'] for m in selected}
     selected.extend(sorted((m for m in items if m['ref'] not in chosen), key=rank)[:cfg.candidate_max-len(selected)])
     return selected
 

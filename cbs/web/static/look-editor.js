@@ -1,5 +1,5 @@
 import {notice,renderExplanation} from './onboarding.js';
-import {api, scoped, node, field, select, action, card, partnerId, icon} from './ui.js';
+import {api, scoped, node, field, select, action, card, partnerId, icon, lookAsset, setLookVersion, bumpLookVersion} from './ui.js';
 export const expressions = ['neutral','smile','shy','surprised','sad','troubled','thinking','pout'];
 const labels = ['ふつう','笑顔','照れ','驚き','悲しい','困った','考え中','すねる'];
 export function newLook(meta = {}) { return {version:2,person:structuredClone(meta.person||{}),image:structuredClone(meta.image||{}),features:meta.features||'',slots:Array(8).fill(null),cover:null,existingCover:Boolean(meta.cover),removedCover:false,removed:new Set(),existing:meta.expressions || [],touched:new Set(),initialized:new Set(),quotes:{},suggestions:[]}; }
@@ -151,7 +151,7 @@ export async function mountLook(parent, state, {view, onboarding=false, onSingle
   function renderCover(){
     coverPreview.replaceChildren();
     if(state.cover){const canvas=node('canvas');canvas.setAttribute('aria-label','扉絵のプレビュー');drawCover(canvas,state.cover);coverPreview.append(canvas);}
-    else if(state.existingCover&&!state.removedCover){const img=node('img');img.src=`/looks/${encodeURIComponent(partnerId)}/cover?v=${Date.now()}`;img.alt='保存済みの扉絵';coverPreview.append(img);}
+    else if(state.existingCover&&!state.removedCover){const img=node('img');img.src=lookAsset('cover');img.alt='保存済みの扉絵';coverPreview.append(img);}
     else coverPreview.append(node('p','扉絵がないときは、ノートに今の表情を表示します。','small muted'));
   }
   renderCover();
@@ -177,7 +177,7 @@ export async function mountLook(parent, state, {view, onboarding=false, onSingle
     }else if(available.length&&!available.includes('neutral'))fallbackGuide.append(node('p','「ふつう」がない時は、取り込んである最初の顔を代わりに表示します。'));
     expressions.forEach((expression,i)=>{
       const box=node('div',undefined,'expr'), canvas=node('canvas');canvas.setAttribute('aria-label',`${labels[i]}のプレビュー`);const picker=action(box,labels[i],()=>replace.click());picker.classList.add('expression-picker');picker.append(canvas);drawSlot(canvas,state.slots[i]);
-      if(!state.slots[i]){if(state.existing.includes(expression)&&!state.removed.has(expression)){const img=node('img');img.src=`/looks/${encodeURIComponent(partnerId)}/${expression}`;img.alt=labels[i];img.style.width='100%';canvas.replaceWith(img);}else picker.append(node('span',available.length?(available.includes('neutral')?'ふつうで代用':'最初の顔で代用'):'未設定','muted'));canvas.hidden=true;}
+      if(!state.slots[i]){if(state.existing.includes(expression)&&!state.removed.has(expression)){const img=node('img');img.src=lookAsset(expression);img.alt=labels[i];img.style.width='100%';canvas.replaceWith(img);}else picker.append(node('span',available.length?(available.includes('neutral')?'ふつうで代用':'最初の顔で代用'):'未設定','muted'));canvas.hidden=true;}
       const replace=field(box,`${labels[i]}を差し替え`,'',()=>{});replace.type='file';replace.accept=sheet.accept;replace.parentElement.hidden=true;if(state.slots[i]||(state.existing.includes(expression)&&!state.removed.has(expression)))picker.append(node('span','画像','muted'));
       replace.onchange=async()=>{state.pending=(state.pending||0)+1;try{if(replace.files.length){state.slots[i]=slot(await readImage(replace.files[0]));state.removed.delete(expression);renderSlots();}}catch(e){status.textContent=e.message;}finally{state.pending--;}};
       if(state.slots[i]) {
@@ -234,19 +234,23 @@ export async function mountLook(parent, state, {view, onboarding=false, onSingle
 }
 export async function saveLook(state) {
   if(state.skip)return;
-  for(const expression of state.removed)await api(`/api/look/${expression}`,{},'DELETE');
-  if(state.removedCover)await api('/api/look/cover',{},'DELETE');
+  const cid=partnerId;
+  function updated(meta){if(typeof meta.version==='string'&&meta.version)setLookVersion(cid,meta.version);else bumpLookVersion(cid);}
+  for(const expression of state.removed)updated(await api(`/api/look/${expression}`,{},'DELETE'));
+  if(state.removedCover)updated(await api('/api/look/cover',{},'DELETE'));
   if(state.cover){
     const canvas=node('canvas');drawCover(canvas,state.cover);const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
     if(!blob)throw new Error('扉絵を書き出せませんでした。');
     const r=await fetch(scoped('/api/look/cover'),{method:'PUT',headers:{'Content-Type':'image/png'},body:blob});
     if(!r.ok)throw new Error('扉絵の保存に失敗しました。もう一度保存してください。');
+    updated(await r.json());
   }
   for(let i=0;i<8;i++)if(state.slots[i]){
     const canvas=node('canvas');drawSlot(canvas,state.slots[i]);const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
     if(!blob)throw new Error('画像を書き出せませんでした。');
     const r=await fetch(scoped(`/api/look/${expressions[i]}`),{method:'PUT',headers:{'Content-Type':'image/png'},body:blob});
     if(!r.ok)throw new Error('画像の保存に失敗しました。もう一度保存してください。');
+    updated(await r.json());
   }
-  await api('/api/look/meta',lookPayload(state),'PUT');
+  const meta=await api('/api/look/meta',lookPayload(state),'PUT');setLookVersion(cid,meta.version);
 }

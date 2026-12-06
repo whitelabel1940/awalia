@@ -82,10 +82,11 @@ def test_fields_reach_proactive_judge_actor_and_check(pipeline, shared):
         packet = s.get_trace(result['turn_id'])['Packet']['output']
         check = next(c for c in p.client.calls if c.get('schema', {}).get('title') == 'Check')
         check_packet = json.loads(check['messages'][0]['content'])['packet']
-        for item in (ctx['threads'][0], ctx['wants'][0], packet['proactive']['want'],
+        assert ctx['threads'] == []
+        for item in (ctx['wants'][0], packet['proactive']['want'],
                      check_packet['proactive']['want']):
             assert item['told_at'] == expected['told_at']
-            assert item['told_detail'] == expected['told_detail']
+            assert item.get('told_detail') == expected['told_detail']
             assert 'history' not in item
             assert 'after_json' not in item and 'before_json' not in item
         assert inspector_activity(p)['threads'][0]['history']

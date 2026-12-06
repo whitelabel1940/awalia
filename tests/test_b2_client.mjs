@@ -8,7 +8,7 @@ for(const key of ['window','document','location','localStorage','sessionStorage'
 window.scrollTo=()=>{};
 const root=document.getElementById('screen');
 const {selectPartner}=await import('../cbs/web/static/ui.js');
-const {onboardingPartner}=await import('../cbs/web/static/onboarding-partner.js');
+const {onboardingPartner,worlds}=await import('../cbs/web/static/onboarding-partner.js');
 const {settingsShelves}=await import('../cbs/web/static/settings-shelves.js');
 const untilPaint=async()=>{for(let i=0;i<8;i++)await new Promise(resolve=>setImmediate(resolve));};
 
@@ -49,8 +49,9 @@ const conflicts=[
 ];
 const wizard=readFileSync(new URL('../cbs/web/static/wizard.js',import.meta.url),'utf8');
 const source=(start,end)=>wizard.slice(wizard.indexOf(start),wizard.indexOf(end));
-const core=new Function('data','jobs',[
+const core=new Function('data','jobs','worlds',[
   'let profileText,aiPromptDef=null,plan;',
+  'const partnerBirthday={},prefilled=new WeakMap(),manualFields=new WeakMap(),autoLikes=new Set(),editedLikeTopics=new Set();',
   'const checkRecords=new Map(),asked=new Map(),prefillVoice=()=>{},dropStaleContactAnswers=()=>{},clearAdaptive=()=>{};',
   'const job=async path=>({result:jobs[path]});',
   source('function checkKey(', '\nfunction clearAdaptive('),
@@ -61,7 +62,7 @@ const core=new Function('data','jobs',[
 ].join('\n'))(data,{
   '/api/bootstrap/read':{reader:{profile:{ai_prompt_definition:definition,world:{}}}},
   '/api/bootstrap/plan':{reader:{setting_conflicts:conflicts},questions:[],confirmation_required:[]},
-});
+},worlds);
 
 let state={being:'人間',contact:'A',ai_question:'immersive',version:0,fingerprint:'start',can_undo:false};
 let savedBody;

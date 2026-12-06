@@ -1,4 +1,4 @@
-from pathlib import Path
+from hashlib import blake2s
 from typing import Literal
 import json
 import yaml
@@ -149,7 +149,7 @@ def install_look(app, selected, get_pipeline, characters_root):
         return look_meta(characters_root, pipeline.config.character.id)
 
     @app.get("/looks/{cid}/{expression}")
-    def image(cid: str, expression: str):
+    def image(cid: str, expression: str, request: Request):
         slot(expression)
         get_pipeline(cid)
         path = character_path(characters_root, cid) / "look"
@@ -158,5 +158,14 @@ def install_look(app, selected, get_pipeline, characters_root):
             selected_path = face_path(path, expression)
         if selected_path is None or not selected_path.is_file():
             raise HTTPException(404, "画像がありません。")
-        data = selected_path.read_bytes()
-        return Response(data, media_type=image_type(data))
+        try:
+            data = selected_path.read_bytes()
+        except FileNotFoundError:
+            raise HTTPException(404, "画像がありません。") from None
+        etag = f'"{blake2s(data).hexdigest()}"'
+        headers = {'ETag': etag,
+                   'Cache-Control': 'private, max-age=86400' if 'v' in request.query_params else 'no-cache'}
+        for tag in request.headers.get('if-none-match', '').split(','):
+            if tag.strip().removeprefix('W/') in ('*', etag):
+                return Response(status_code=304, headers=headers)
+        return Response(data, media_type=image_type(data), headers=headers)

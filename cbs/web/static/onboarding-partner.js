@@ -12,21 +12,21 @@ export function worldAxes(preset){return {region:preset!=='現代日本',era:!['
 // The existing wizard owns generation, Reader state and question rendering.
 // This module only arranges the new-partner screens and their draft input.
 export async function onboardingPartner(parent,core,{secondPartner=false,resumeImport=false}={}){
-  const {data}=core,extra={user_name:'',rules:'',about:'',partner_birthday:{},user_birthday:{}},indices={now:0,scenes:0,depth:0,life:0,more:0};
+  const {data}=core,extra={user_name:'',rules:'',about:'',partner_birthday:core.partnerBirthday||{},user_birthday:{}},indices={now:0,scenes:0,depth:0,life:0,more:0};
   const expanded={partner:0,user:0};
   let failures=0;
   let combinationNote;
-  let editingOpen=false;
+  let editingOpen=false,courseChoice=null,detailedPlanPending=false;
   let flow,bringing='none',worldChoice=worlds.includes(data.world.preset)?data.world.preset:'その他',current='bringing',moreWork,createWork,aboutReview,aboutText,reviewChoices,confirmed=false,importReady=false;
   const goto=(id,options)=>flow.go(id,options),paint=()=>flow.start(current);
   core.setRender(paint);onboardingChrome();
-  function text(p,label,obj,key,{required=false,multiline=false}={}){const e=field(p,label,obj[key],v=>{const value=v||null;if(obj[key]===value)return;if(obj===data.world)core.editWorld(key,value);else obj[key]=value;if(obj===data&&key==='text')core.textChanged();},multiline?'textarea':'input');e.required=required;return e;}
-  function birthday(p,key){for(const [k,label,min,max]of [['month','月',1,12],['day','日',1,31],['year','年（任意）',1,9999]]){const e=field(p,label,extra[key][k],v=>extra[key][k]=v?Number(v):undefined);e.type='number';e.min=min;e.max=max;}p.append(node('p','月日を入れると、大切な日として覚えます。','muted'));}
+  function text(p,label,obj,key,{required=false,multiline=false}={}){const e=field(p,label,obj[key],v=>{const value=v||null;if(obj[key]===value)return;if(obj===data.world)core.editWorld(key,value);else{if(obj===data.basics)core.markEdited?.(obj,key);obj[key]=value;}if(obj===data&&key==='text')core.textChanged();},multiline?'textarea':'input');e.required=required;return e;}
+  function birthday(p,key){const day=extra[key];for(const [k,label,min,max]of [['month','月',1,12],['day','日',1,31],['year','年（任意）',1,9999]]){const e=field(p,label,day[k],v=>{if(key==='partner_birthday')core.markEdited?.(day,k);day[k]=v?Number(v):undefined;});e.type='number';e.min=min;e.max=max;}p.append(node('p','月日を入れると、大切な日として覚えます。','muted'));}
   function item(title,obj,key,options={}){return {title,required:options.required,summary:()=>obj[key]||'',render:p=>text(p,title,obj,key,options)};}
   function updateCombinationNote(){
     const note=beingWarnings(data.being_mode,data.persona.ai_question,data.world.contact);
     combinationNote.hidden=!note;
-    combinationNote.textContent=note?'この組み合わせで迎えてよいか確かめてください。'+note:'';
+    combinationNote.textContent=note?'この組み合わせでパートナーを迎えてよいか確かめてください。'+note:'';
   }
   function showCombinationNote(p){combinationNote=node('p','','small warn');combinationNote.setAttribute('role','status');p.append(combinationNote);updateCombinationNote();}
   function beingField(p){
@@ -39,7 +39,7 @@ export async function onboardingPartner(parent,core,{secondPartner=false,resumeI
         ['ai','AI として暮らしている','']
       ],data.being_mode,mode=>{
         data.being_mode=mode;
-        core.editWorld('being',mode==='ai'?'AI':'人間');
+        core.editWorld('being',mode==='ai'?'AI':'人間',{fromDefinition:true});
         being.value=data.world.being;
         updateCombinationNote();
       },{recommended:null});
@@ -48,7 +48,7 @@ export async function onboardingPartner(parent,core,{secondPartner=false,resumeI
   }
   function partnerItems(){const axes=worldAxes(worldChoice),beingRequired=!!core.aiPromptDefinition?.();return [
     item('名前',data.basics,'name',{required:true}),item('一人称',data.basics,'first_person'),item('口調',data.basics,'register'),
-    {title:'世界観',summary:()=>data.world.preset,render:p=>{choiceCards(p,'世界観',worlds.map(v=>[v,v,({現代日本:'今の日本で暮らしています。',その他:'自由に世界を決められます。'})[v]||'']),worldChoice,v=>{worldChoice=v;core.editWorld('preset',v==='その他'?'':v);data.world.reality=null;if(!worldAxes(v).region)data.world.region=null;if(!worldAxes(v).era)data.world.era=null;paint();},{recommended:null});if(worldChoice==='その他')text(p,'どんな世界ですか',data.world,'preset',{required:true});}},
+    {title:'世界観',summary:()=>data.world.preset,render:p=>{choiceCards(p,'世界観',worlds.map(v=>[v,v,({現代日本:'今の日本で暮らしています。',その他:'自由に世界を決められます。'})[v]||'']),worldChoice,v=>{worldChoice=v;core.editWorld('preset',v==='その他'?'':v);core.editWorld('reality',null);if(!worldAxes(v).region)core.editWorld('region',null);if(!worldAxes(v).era)core.editWorld('era',null);paint();},{recommended:null});if(worldChoice==='その他')text(p,'どんな世界ですか',data.world,'preset',{required:true});}},
     {...item('地域',data.world,'region'),disabled:!axes.region,reason:'現代日本を選んでいるため、入力は不要です。'},
     {...item('時代',data.world,'era'),disabled:!axes.era,reason:'現代の世界では入力は不要です。'},
     item('世界観の補足',data.world,'description',{multiline:true}),
@@ -68,7 +68,12 @@ export async function onboardingPartner(parent,core,{secondPartner=false,resumeI
     }}
   ];}
   function userItems(){return [item('あなたの名前',extra,'user_name'),item('呼ばれ方',data.basics,'second_person'),{title:'あなたの誕生日',summary:()=>extra.user_birthday.month?`${extra.user_birthday.month}月${extra.user_birthday.day||''}日`:'',render:p=>birthday(p,'user_birthday')},item('知っておいてほしいこと',extra,'about',{multiline:true})];}
-  const groups=['now','scenes','depth','life','more'],nextGroup=id=>groups[groups.indexOf(id)+1]||'checks';
+  const groups=['now','scenes','depth','life','more'];
+  function nextGroup(id){
+    if(id==='now')return 'course';
+    if(id==='depth'&&data.course==='quick')return 'checks';
+    return groups[groups.indexOf(id)+1]||'checks';
+  }
   function qs(id){return id==='more'?data.adaptive_questions.map(q=>({...q,group:'adaptive_answers',choices:{...q.choices,...core.commonChoices}})):core.questions(id);}
   function leave(id){for(const q of qs(id)){const values=q.group==='now'?data.now.life:data[q.group];if(!values[q.id])values[q.id]={answer:['leave_open'],text:null};}return nextGroup(id);}
   async function planNext(){await core.readPlan();return core.hasChecks()?'checks':'review';}
@@ -93,7 +98,19 @@ export async function onboardingPartner(parent,core,{secondPartner=false,resumeI
   let createSignature;
   function startCreate(revise=false){const signature=JSON.stringify(data);if(createWork&&createSignature===signature&&!revise)return;createSignature=signature;createWork=core.create(revise).then(()=>true,e=>({error:e}));}
   async function wait(work){const value=await work;if(value?.error)throw value.error;}
-  async function finishCreate(revise=false){if(!createWork)startCreate(revise);try{await wait(createWork);}catch(error){createWork=null;throw error;}}
+  async function finishCreate(revise=false){
+    if(!createWork)startCreate(revise);
+    try{await wait(createWork);}catch(error){createWork=null;throw error;}
+    if(revise&&Object.hasOwn(data.review_notes,'life:auto')){
+      delete data.review_notes['life:auto'];createSignature=JSON.stringify(data);
+    }
+  }
+  function reviseFromConfirmation(regenerate=false){
+    const notes=new Map(reviewChoices);
+    if(regenerate)notes.set('life:auto','前回のおまかせの人生の骨格と秘密の種を、設定文と回答に沿って別の案に作り直してください。');
+    if([...notes.values()].some(v=>!v.trim()))throw new Error('補足を入力してください。');
+    Object.assign(data.review_notes,Object.fromEntries(notes));startCreate(true);return 'review-wait';
+  }
   function explanationScreen(id,next,options={}){return {id,chapter:['world'].includes(id)?'パートナー':'性格・暮らし',explanation:true,render:p=>{current=id;return explanation(p,id,data.basics.name);},next:()=>next,...options};}
   async function reviewEnter({active,body,setReady}){const busy=node('p','まとめています…','status');body.append(busy);try{await finishCreate(current==='review-wait');if(extra.about&&(!aboutReview||aboutText!==extra.about)){aboutReview=await api(`/api/bootstrap/import/${data.id}/about/review`,{text:extra.about});aboutText=extra.about;}else if(!extra.about)aboutReview=null;if(active()){failures=0;busy.remove();notice(body,'まとめができました。');setReady(true);}}catch(error){if(active()){busy.remove();stopped(body,error,()=>paint(),{label:'もう一度まとめる'});}}}
   const screens=[
@@ -119,7 +136,7 @@ export async function onboardingPartner(parent,core,{secondPartner=false,resumeI
         await paint();
         throw new Error('「種族・存在」で、パートナーがどんな存在として暮らすかを選んでください。');
       }
-      data.world.reality=null;return 'user-fields';
+      return 'user-fields';
     }},
     {id:'user-fields',chapter:'パートナー',render:p=>{current='user-fields';p.append(node('h2','あなたについて'));accordion(p,userItems(),{activeIndex:expanded.user,onActive:i=>expanded.user=i});},next:()=> 'summary'},
     {id:'summary',chapter:'パートナー',render:p=>{current='summary';p.append(node('h2','パートナーとあなたの確認'));showCombinationNote(p);let empty=0;const list=node('div',undefined,'onboarding-summary');p.append(list);for(const [items,target,key]of [[partnerItems(),'partner-fields','partner'],[userItems(),'user-fields','user']])items.forEach((item,index)=>{if(item.disabled)return;const value=item.summary?.();if(!value){empty++;return;}const row=node('div',undefined,'summary-row'),content=node('div');row.append(node('span',item.title));content.append(node('span',value));action(content,'直す',()=>{expanded[key]=index;return goto(target);}).classList.add('quiet');row.append(content);list.append(row);});p.append(node('p',`決めていない項目は ${empty} 件。話していくうちに決まっていきます。`,'small muted'));},next:(_,{body})=>run(body,async()=>{await core.readPlan();return 'now';})},
@@ -133,7 +150,7 @@ export async function onboardingPartner(parent,core,{secondPartner=false,resumeI
         current='likes';core.likes(p);
         const heading=p.querySelector('h3'),diagram=onboardingDiagram('policy-compare');
         if(heading)heading.after(diagram);else p.append(diagram);
-      },next:()=>{if(data.now.likes.some(l=>!l.topic?.trim()))throw new Error('好きなことを入力するか、空の項目を外してください。');return qs('now').length?'now-question':'scenes';},leave:()=>leave('now')}]:[]),
+      },next:()=>{if(data.now.likes.some(l=>!l.topic?.trim()))throw new Error('好きなことを入力するか、空の項目を外してください。');return qs('now').length?'now-question':'course';},leave:()=>leave('now')}]:[]),
       {id:`${id}-question`,chapter:'性格・暮らし',render:p=>{
         current=`${id}-question`;const q=qs(id)[indices[id]];if(!q)return;
         const commit=core.question(p,q,q.group);
@@ -143,11 +160,27 @@ export async function onboardingPartner(parent,core,{secondPartner=false,resumeI
           if(legend)legend.after(diagram);else p.append(diagram);
         }
         return commit;
-      },next:async(commit,{body})=>{commit?.();if(indices[id]+1<qs(id).length){indices[id]++;await flow.start(current,{top:true});return false;}return id==='more'?checks(body):nextGroup(id);},back:()=>{if(indices[id]>0){indices[id]--;return `${id}-question`;}return id==='now'?'likes':id==='scenes'?'open-style':id;},leave:({body})=>id==='more'?(leave(id),checks(body)):leave(id)}
+      },next:async(commit,{body})=>{commit?.();if(indices[id]+1<qs(id).length){indices[id]++;await flow.start(current,{top:true});return false;}return id==='more'?checks(body):nextGroup(id);},back:()=>{if(indices[id]>0){indices[id]--;return `${id}-question`;}return id==='now'?'likes':id==='scenes'?'open-style':id;},leave:({body})=>id==='more'?(leave(id),checks(body)):leave(id)},
+      ...(id==='now'?[{id:'course',chapter:'性格・暮らし',render:async p=>{
+        current='course';await explanation(p,'course',data.basics.name);
+        choiceCards(p,null,[
+          ['quick','さっとパートナーを迎える','場面の質問は最大9問。これまでの人生の大まかな流れは AI におまかせします。'],
+          ['detailed','じっくり作り込む','場面の質問と、これまでの人生の質問に答えます。答えに合わせた追加の質問も選べます。']
+        ],courseChoice,v=>courseChoice=v,{recommended:null,label:'パートナーの迎え方'});
+      },next:(_,{body})=>run(body,async()=>{
+        if(!courseChoice)throw new Error('パートナーの迎え方を選んでください。');
+        if(courseChoice!==data.course){
+          core.chooseCourse(courseChoice);
+          moreVersion++;moreWork=null;createWork=null;
+          detailedPlanPending=courseChoice==='detailed';
+        }
+        if(detailedPlanPending){await core.readPlan();detailedPlanPending=false;}
+        return 'scenes';
+      })}]:[])
     ]),
     {id:'checks',chapter:'性格・暮らし',enter:({setReady})=>setReady(!checksStopped),render:async p=>{current='checks';checksStopped=false;try{await core.readPlan();failures=0;}catch(error){checksStopped=true;stopped(p,error,()=>paint());return;}if(!core.hasChecks()){await goto('review',{remember:false});return;}p.append(node('h2','確かめてほしいこと'));core.settingChecks(p,{inline:true});},next:()=>{if(core.unresolvedChecks())throw new Error('項目ごとに内容を選んでください。');return 'review';}},
     {id:'review',chapter:'性格・暮らし',pending:true,next:()=> 'confirmation',render:p=>{current='review';return explanation(p,'review',data.basics.name);},enter:reviewEnter},
-    {id:'confirmation',chapter:'性格・暮らし',label:'この内容で迎える',render:p=>{
+    {id:'confirmation',chapter:'性格・暮らし',label:'この内容でパートナーを迎える',render:p=>{
       current='confirmation';
       const openStyle=data.persona.open_style||'hinted';
       const [,description]=openStyleChoices(data.basics.name).find(([value])=>value===openStyle);
@@ -156,8 +189,8 @@ export async function onboardingPartner(parent,core,{secondPartner=false,resumeI
       action(style,'直す',()=>{editingOpen=true;return goto('open-style');}).classList.add('quiet');
       reviewChoices=core.renderConfirmation(p,has=>{
         const button=p.nextElementSibling?.querySelector('.primary');
-        if(button)button.textContent=has?'補足を反映して確認する':'この内容で迎える';
-      },openStyleRow);
+        if(button)button.textContent=has?'補足を反映して確認する':'この内容でパートナーを迎える';
+      },openStyleRow,()=>goto(reviseFromConfirmation(true)));
       if(!aboutReview)return;
       p.append(node('h2','知っておいてほしいことの保存先'));
       for(const c of aboutReview.candidates){
@@ -170,7 +203,7 @@ export async function onboardingPartner(parent,core,{secondPartner=false,resumeI
       }
       if(!aboutReview.candidates.length)p.append(node('p','保存できる内容・お願いの候補はありません。文を直す場合は戻って編集できます。'));
     },next:async(_,{body})=>{
-      if(!confirmed&&reviewChoices?.size){if([...reviewChoices.values()].some(v=>!v.trim()))throw new Error('補足を入力してください。');Object.assign(data.review_notes,Object.fromEntries(reviewChoices));startCreate(true);return 'review-wait';}
+      if(!confirmed&&reviewChoices?.size)return reviseFromConfirmation();
       const days=[];for(const kind of ['partner_birthday','user_birthday']){const d=extra[kind];if(d.month||d.day||d.year){if(!d.month||!d.day)throw new Error('誕生日の月と日を入力してください。');days.push({kind,name:kind==='partner_birthday'?`${data.basics.name}の誕生日`:'あなたの誕生日',...d});}}
       const selected=aboutReview?.candidates.filter(c=>c.selected!==false)||[];
       const save=async()=>{await core.confirm({open_style:data.persona.open_style,days,user_name:extra.user_name||'',rules:(extra.rules||'').split(/\r?\n/).map(s=>s.trim()).filter(Boolean),about_token:aboutReview?.token||null,about_keys:selected.map(c=>c.id),about_decisions:Object.fromEntries(selected.filter(c=>c.existing_facts?.length).map(c=>[c.id,c.merge&&c.merge!=='both'?Number(c.merge):null]))});return true;};

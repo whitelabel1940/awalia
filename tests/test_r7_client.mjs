@@ -11,7 +11,7 @@ const root=document.getElementById('screen'),calls=[],draws=[],opens=[],download
 window.open=(...args)=>opens.push(args);
 window.HTMLAnchorElement.prototype.click=function(){downloads.push({name:this.download,href:this.href});};
 URL.createObjectURL=()=> 'blob:fake';URL.revokeObjectURL=()=>{};
-let state={available:true,invite:true,name:'ソラ',day:'2026-11-04',hashtag:'Custom',url:'https://example.com/app'},look={cover:true,expressions:['neutral']};
+let state={available:true,invite:true,name:'ソラ',day:'2026-11-04',hashtag:'Custom',url:'https://example.com/app'},look={cover:true,expressions:['neutral'],version:'image-version'};
 globalThis.fetch=async(path,options={})=>{
   const route=path.split('?')[0],body=options.body?JSON.parse(options.body):undefined;calls.push({route,body});
   let value;
@@ -53,7 +53,7 @@ assert(dialog.querySelector('.share-caution').textContent.includes('公開した
 assert.equal(button(dialog,'画像をコピー'),undefined);
 let checks=dialog.querySelectorAll('input');assert.deepEqual([...checks].map(c=>c.checked),[true,false]);
 assert.equal(draws.at(-1).args.partnerComment,entry.partner_comment);assert.equal(draws.at(-1).args.userComment,'');
-assert.match(draws.at(-1).args.faceUrl,/^\/looks\/fixture\/neutral\?v=\d+$/);
+assert.equal(draws.at(-1).args.faceUrl,'/looks/fixture/neutral?v=image-version');
 checks[0].checked=false;checks[0].onchange();await tick();assert.equal(draws.at(-1).args.partnerComment,'');
 checks[1].checked=true;checks[1].onchange();await tick();assert.equal(draws.at(-1).args.userComment,entry.user_comment);
 assert.equal(dialog.querySelector('textarea').value,'ソラとのふたりの日記（10月9日）\n#Custom\nhttps://example.com/app');
@@ -70,7 +70,7 @@ await button(dialog,'閉じる').onclick();
 Object.defineProperty(navigator,'clipboard',{value:{write:async items=>copies.push(items)},configurable:true});
 globalThis.ClipboardItem=class{constructor(value){this.value=value;}};
 dialog=await shareDialog({where:'start'});assert.equal(dialog.querySelectorAll('input').length,0);
-assert.equal(draws.at(-1).type,'start');assert.match(draws.at(-1).args.coverUrl,/\/looks\/fixture\/cover\?v=/);
+assert.equal(draws.at(-1).type,'start');assert.equal(draws.at(-1).args.coverUrl,'/looks/fixture/cover?v=image-version');
 assert.equal(dialog.querySelector('textarea').value,'AI のパートナー、ソラと話しはじめました。\n#Custom\nhttps://example.com/app');
 await button(dialog,'画像をコピー').onclick();assert.equal(copies.length,1);assert.equal((await copies[0][0].value['image/png']).type,'image/png');
 await button(dialog,'画像を保存').onclick();assert.equal(downloads.at(-1).name,'awalia-start-20261104.png');

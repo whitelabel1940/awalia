@@ -8,17 +8,20 @@ from threading import Lock, Event
 from time import perf_counter
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from cbs.llm import LLMError
+from cbs.aspects import aspect_texts
 from cbs.character import effective_persona
 from cbs.autonomy import FollowUp, ResearchQuestion
+from cbs.interests import interest_prompt_view, salience, timed_interest
 from cbs.runtime import read_prompt, character_prefix
 from cbs.requests import RequestOperation, effective_character, prompt_context
 from cbs.days import ImportantDay
 from cbs import clock
 from cbs.memory import timed_memory, timed_turn
 from cbs.storage import EmbeddingModelMismatch
+from cbs.situation import SituationUpdate, public_situation
 from cbs.timing import Timeline, current as current_timeline, span
 from cbs.research import activity as research_activity
 
@@ -131,12 +134,64 @@ class Extract(JudgeField):
     new_canon: list[NewCanon]
     disclosures: list[Disclosure]
     used_memories: list[str]
+    situation_update: SituationUpdate | None = None
+
+    @field_validator('situation_update', mode='before')
+    @classmethod
+    def valid_situation_update(cls, value):
+        if value is not None:
+            try:
+                return SituationUpdate.model_validate(value)
+            except ValidationError:
+                return None  # Keep the other extraction results if this field is malformed.
+
+
+def _packet_activity(activity, current):
+    sources = []
+    for source in (activity.get('sources') or [])[:5]:
+        view = {key: source[key] for key in ('title', 'observed_at') if source.get(key) is not None}
+        if url := source.get('url') or source.get('uri'):
+            view['url'] = url
+        if source.get('snippet') is not None:
+            view['snippet'] = source['snippet'][:150]
+        sources.append(view)
+    view = {key: activity[key] for key in ('id', 'ref', 'kind', 'created_at') if key in activity}
+    for key, limit in (('topic', 120), ('summary', 600)):
+        if activity.get(key) is not None:
+            view[key] = activity[key][:limit]
+    return timed_memory({**view, 'sources': sources}, current)
+
+
+def _packet_plan(plan, current):
+    view = {key: plan[key] for key in ('plan_id', 'ref', 'state', 'scheduled_text', 'scheduled_date', 'created_at') if key in plan}
+    if plan.get('content') is not None:
+        view['content'] = plan['content'][:200]
+    return timed_memory(view, current)
+
+
+PACKET_STABLE_KEYS = (
+    "character_id", "display_name", "summary", "world", "expression", "beliefs", "communication",
+    "signatures", "tensions", "past_guidance", "author_look", "partner_requests", "private_facts_policy",
+    "world_facts", "shared_diary", "now_summary", "important_days", "reading_progress", "activities",
+    "life_events", "unfinished_ledger", "feeling",
+)
+
+
+def split_actor_packet(packet):
+    stable = {key: packet[key] for key in PACKET_STABLE_KEYS if key in packet}
+    turn = {key: value for key, value in packet.items() if key not in stable}
+    return stable, turn
+
+
+def order_packet(packet):
+    stable, turn = split_actor_packet(packet)
+    return {**stable, **turn}
 
 
 def assemble_packet(character, judge: PreJudge, *, current_datetime=None, previous_session_datetime=None,
                     candidate_memories=(), active_plans=(), model=None, episodes=(), reveal_states=None,
                     current_utterance=None, episode_links=(), memory_episodes=(), pending_correction=(),
-                    interests=(), now_summary=None, activities=(), life_events=(), feeling=None, packet_config=None):
+                    interests=(), now_summary=None, activities=(), life_events=(), feeling=None, aspects=(), packet_config=None):
     """Select by Judge IDs/status, never infer meaning from utterance text."""
     model = model or character.model.model_copy(deep=True)
     from cbs.config import PacketConfig
@@ -154,7 +209,15 @@ def assemble_packet(character, judge: PreJudge, *, current_datetime=None, previo
     from cbs.autonomy_store import eligible
     candidate_memories = [m for m in candidate_memories if not m["ref"].startswith("thread:") or eligible(m, current)]
     private_allowed = {u.ref for u in judge.memory_use if u.private_topic_current == 'yes' and u.relevant_now == 'yes'}
-    memories = {memory["ref"]: timed_memory(memory, current) for memory in candidate_memories
+    def packet_memory(memory):
+        ref = memory['ref']
+        if ref.startswith('interest:'):
+            return {'ref': ref, **interest_prompt_view(memory, include_history=True, include_time=True)}
+        if ref.startswith('plan:'):
+            return _packet_plan(memory, current)
+        return timed_memory(memory, current)
+
+    memories = {memory["ref"]: packet_memory(memory) for memory in candidate_memories
                 if not memory.get('private') or memory.get('allow_mention') or memory.get('may_initiate') or memory['ref'] in private_allowed
                 if not memory["ref"].startswith("fact:") or memory.get("status") == "current"}
     warnings += sorted({use.ref for use in judge.memory_use} - memories.keys())
@@ -197,10 +260,10 @@ def assemble_packet(character, judge: PreJudge, *, current_datetime=None, previo
             "targets": [t for t in judge.past_reference.targets if t.life_ref in life]}),
     })
     relevant &= signatures.keys()
-    from cbs.interests import timed_interest
-    foreground = sorted((timed_interest(i, current) for i in interests if i['status'] != 'fading'),
-                        key=lambda i: (-i['salience'], i['id']))[:6]
-    selected_interests = {i['ref']: i for i in foreground}
+    foreground = sorted((i for i in interests if i['status'] != 'fading'),
+                        key=lambda i: (-salience(i, current), i['id']))[:6]
+    selected_interests = {f"interest:{i['id']}": packet_memory(timed_interest({**i, 'history': i.get('history', [])[-2:]}, current))
+                          for i in foreground}
     selected_interests.update({u.ref: memories[u.ref] for u in judge.memory_use
                               if u.ref in memories and u.ref.startswith('interest:') and u.relevant_now == 'yes'})
     touched = []
@@ -228,9 +291,11 @@ def assemble_packet(character, judge: PreJudge, *, current_datetime=None, previo
     for ref, memory in memories.items():
         if ref.startswith('thread:') and memory.get('may_initiate') and memory.get('source_ref') in selected_facts:
             selected_threads[ref] = memory
-    return {
+    return order_packet({
         "character_id": model.character_id, "display_name": model.display_name, "model_version": model.version,
-        "summary": model.summary, "world": character.world, "expression": character.expression.model_dump(mode="json", by_alias=True),
+        "summary": model.summary, "world": character.world,
+        "expression": character.expression.model_dump(mode="json", by_alias=True, exclude={'communication'}),
+        **aspect_texts(aspects),
         "feeling": feeling,
         "signatures": list(signatures.values()), "tensions": model.tensions,
         "touched_domains": touched,
@@ -248,17 +313,18 @@ def assemble_packet(character, judge: PreJudge, *, current_datetime=None, previo
         "pending_correction": natural_corrections(pending_correction),
         "interests": list(selected_interests.values()), "now_summary": now_summary,
         "threads": list(selected_threads.values())[:3],
-        "activities": [timed_memory(a, current) for a in activities if a.get('kind') not in ('daily_life', 'self_reflection')][:3],
+        "activities": [_packet_activity(a, current) for a in
+                       [a for a in activities if a.get('kind') not in ('daily_life', 'self_reflection')][:3]],
         "life_events": [timed_memory(a, current) for a in list(life_events)[:3]],
         "user_facts": [memories[u.ref] for u in judge.memory_use if u.ref in memories and u.relevant_now == "yes" and u.ref.startswith("fact:")],
         "user_understandings": list({u.ref: memories[u.ref] for u in judge.memory_use if u.ref in memories and u.relevant_now == 'yes' and u.ref.startswith('understanding:')}.values()),
-        "unfinished_ledger": [timed_memory(p, current) for p in active_plans],
+        "unfinished_ledger": [_packet_plan(p, current) for p in active_plans],
         "emotional_weight": judge.emotional_weight,
         "length_hint": character.expression.voice.length["expand_when" if judge.emotional_weight == "high" else "default"],
         "judge_warnings": [f"unknown id dropped: {w}" for w in warnings],
         "secrets": reveal_packet(character, judge, reveal_states)
                    if reveal_states is not None else [],
-    }
+    })
 
 
 # Our own internal identifiers. If the Actor writes any of them, it is leaking its working notes (hard rule, not semantics).
@@ -343,6 +409,7 @@ class TurnPipeline:
         self.store.inner_config = config.inner
         self.store.knowing_config = config.knowing
         self.store.initialize_interests(character)
+        self.store.initialize_aspects(character)
         self.store.initialize_seed_memories(character)
         self.character = character.model_copy(update={'sources': self.store.author_sources(character)})
         from cbs.research import attach
@@ -447,25 +514,26 @@ class TurnPipeline:
         result = None
         warning = None
         try:
-            with span("lock_wait"):
-                self._lock.acquire()
-                acquired = True
-            with span("previous_extract_wait"):
-                if self._post_future:
-                    try:
-                        self._post_future.result(timeout=self.config.pipeline.background_wait_seconds)
-                    except FutureTimeout:
-                        raise LLMError('前の返答の記録がまだ保存中です。少し待って再送してください。') from None
-            # One extra foreground call only when photos are attached. No upkeep wait.
-            from cbs.photos import describe, photo_block
-            if photos and self.store.get_session(session_id)['character_id'] != self.config.character.id:
-                raise ValueError('Session character mismatch')
-            photo_items, vision_trace = describe(self, user_text, photos, event_sink)
-            enriched_text = user_text + ''.join(photo_block(p) for p in photo_items)
-            result = self._run(session_id, enriched_text, background_tasks,
-                               photos=photo_items, vision_trace=vision_trace,
-                               background_warning=warning, request_started=timeline.started, event_sink=event_sink)
-            return result
+            with self.store.conversation_in_flight(self.config.character.id):
+                with span("lock_wait"):
+                    self._lock.acquire()
+                    acquired = True
+                with span("previous_extract_wait"):
+                    if self._post_future:
+                        try:
+                            self._post_future.result(timeout=self.config.pipeline.background_wait_seconds)
+                        except FutureTimeout:
+                            raise LLMError('前の返答の記録がまだ保存中です。少し待って再送してください。') from None
+                # One extra foreground call only when photos are attached. No upkeep wait.
+                from cbs.photos import describe, photo_block
+                if photos and self.store.get_session(session_id)['character_id'] != self.config.character.id:
+                    raise ValueError('Session character mismatch')
+                photo_items, vision_trace = describe(self, user_text, photos, event_sink)
+                enriched_text = user_text + ''.join(photo_block(p) for p in photo_items)
+                result = self._run(session_id, enriched_text, background_tasks,
+                                   photos=photo_items, vision_trace=vision_trace,
+                                   background_warning=warning, request_started=timeline.started, event_sink=event_sink)
+                return result
         finally:
             timeline.mark("processing_end")
             if acquired:
@@ -520,9 +588,10 @@ class TurnPipeline:
         from cbs.memory import enqueue_pending, retrieve
         if not self._startup_pending:
             enqueue_pending(self)
+        private_turns = self.store.private_situation_turns(self.config.character.id) if proactive_decision is not None else set()
         recent = [{k: v for k, v in timed_turn(t).items() if k in
                    ('id', 'user_text', 'assistant_text', 'user_time', 'assistant_time')}
-                  for t in self.store.history(session_id) if t['status'] == 'completed'][-12:]
+                  for t in self.store.history(session_id) if t['status'] == 'completed' and t['id'] not in private_turns][-12:]
         from cbs.photos import model_turns
         recent = model_turns(self.store, recent)
         model = self.store.current_model(self.character)
@@ -692,6 +761,7 @@ class TurnPipeline:
                                      pending_correction=corrections, interests=interests, now_summary=now_summary,
                                      activities=self.store.conversation_activities(self.config.character.id),
                                      life_events=self.store.life_events(self.config.character.id),
+                                     aspects=self.store.list_aspects(self.config.character.id),
                                      packet_config=self.config.packet)
             from cbs.look import look_meta, author_look
             from cbs.note import latest_diary
@@ -708,10 +778,27 @@ class TurnPipeline:
             packet['world_facts'] = self.store.list_world_facts(self.config.character.id)
             packet["author_look"] = author_look(look_meta(getattr(self, 'characters_root', None), self.config.character.id))
             packet["current_utterance"] = current_utterance
+            situation = self.store.current_situation(self.config.character.id, self.config.situation)
+            if proactive_decision is not None:
+                situation = public_situation(situation)
+                if situation:
+                    situation['freshness'] = 'fresh'
+            elif degraded and situation and situation['private']:
+                situation = {k: v for k, v in situation.items() if k not in ('frame', 'partner_state', 'user_state')}
+            packet['current_situation'] = situation
+            if proactive_decision is None and not degraded:
+                from cbs.memory import today_packet_memories
+                selected_ids = {m['id'] for m in packet.get('memory_episodes', []) if 'id' in m}
+                packet['today_memories'] = today_packet_memories(
+                    self.store, self.config.character.id, memory_episodes, recent,
+                    limit=self.config.memory.today_episode_max, exclude_ids=selected_ids,
+                    current=current_datetime['iso'])
+            else:
+                packet['today_memories'] = []
             if degraded:
                 packet['judgment_degraded'] = True
                 for key in ('secrets', 'touched_domains', 'life_history', 'episodes', 'canon_facts',
-                            'counterevidence_memories', 'memory_episodes', 'monthly_digests',
+                            'counterevidence_memories', 'memory_episodes', 'today_memories', 'monthly_digests',
                             'user_facts', 'user_understandings', 'threads', 'interests', 'activities', 'life_events',
                             'unfinished_ledger', 'reading_progress', 'world_facts',
                             'private_facts_policy', 'pending_correction'):
@@ -720,18 +807,23 @@ class TurnPipeline:
             if proactive_decision is not None:
                 packet["proactive"] = proactive_decision.model_dump(mode="json")
                 packet['proactive']['want'] = next((t for t in candidate_memories if t['ref'] == proactive_decision.want_ref), None)
+            packet = order_packet(packet)
             trace[step].update(output=packet, latency_ms=round((perf_counter() - started) * 1000, 2))
             timeline.mark("Packet", started)
             step = "Actor"
             step_started = perf_counter()
-            messages = [{"role": "user", "content": json.dumps({"packet": packet}, ensure_ascii=False)}]
+            stable, turn_packet = split_actor_packet(packet)
+            messages = [{"role": "user", "content": json.dumps({"packet": packet}, ensure_ascii=False),
+                         "cache_parts": (json.dumps({"packet_stable": stable}, ensure_ascii=False),
+                                         json.dumps({"packet_turn": turn_packet}, ensure_ascii=False))}]
             for turn in recent:
                 messages.extend([{"role": "user", "content": f"[{turn['user_time']['absolute']}] {turn['user_text']}"},
                                  {"role": "assistant", "content": f"[{turn['assistant_time']['absolute']}] {turn['assistant_text']}"}])
             messages.append({"role": "user", "content": f"[{current_datetime['absolute']}; {current_utterance['gap'] or '最初の発話'}] {user_text}"})
             ai_question = effective_persona(self.character, self.config).ai_question
             system = read_prompt("actor") + "\n\n" + read_prompt(f"ai_question_{ai_question}") + character_prefix(self.character, actor=True) + prompt_context(request_state)
-            trace[step] = {"request": {"model": self.config.models.actor, "system": system, "messages": messages}}
+            trace[step] = {"request": {"model": self.config.models.actor, "system": system,
+                                      "messages": [{"role": m["role"], "content": m["content"]} for m in messages]}}
             response = self._actor_text(system, messages, trace, step, event_sink)
             timeline.mark("Actor", step_started)
             trace[step] = {**response.trace(), **({"leak_retry": True} if trace.get(step, {}).get("leak_retry") else {})}
@@ -833,6 +925,8 @@ class TurnPipeline:
         with self._opening_lock:
             if proactive_cancel is not None and proactive_cancel.is_set():
                 return None
+            if proactive_decision is None:
+                assistant_at = clock.iso()
             turn_id = self.store.add_turn(session_id, user_text, reply, safe_trace,
                                           post_check=safe_trace["Commit"]["input"]["post_check"],
                                           conversation_id=conversation_id, created_at=turn_at, assistant_at=assistant_at,
@@ -901,7 +995,8 @@ class TurnPipeline:
                                      self._safe_trace(extract.model_dump(mode="json")) if extract else None,
                                      [], request_character=self.character, request_config=self.config.requests,
                                      request_version=context['packet']['partner_requests']['version'],
-                                     days_context=context['packet'].get('important_days'))
+                                     days_context=context['packet'].get('important_days'),
+                                     situation_config=self.config.situation)
         notices = self.store.request_notices(self.config.character.id, turn_id).get(turn_id, [])
         if notices and event_sink:
             event_sink('partner_requests', {'turn_id': turn_id, 'notices': notices})
@@ -915,7 +1010,11 @@ class TurnPipeline:
         return submit(self.store, self._after_extract, turn_id, judge, trigger, event_sink)
 
     def _after_extract(self, turn_id, judge, trigger, event_sink=None):
-        self.release_startup()
+        if self._startup_pending:
+            self.release_startup()
+        else:
+            from cbs.memory import enqueue_pending
+            enqueue_pending(self)
         self._warm_reply_embeddings()
         from cbs.note import fill_past_notes
         fill_past_notes(self)
@@ -976,7 +1075,7 @@ class TurnPipeline:
             current = messages + [{'role': 'assistant', 'content': reply},
                 {'role': 'user', 'content': instruction + '\n\n' + json.dumps(corrections, ensure_ascii=False)}]
             trace[name] = {'pre_rewrite_text': reply, 'request': {'model': self.config.models.actor,
-                            'system': system, 'messages': current}}
+                            'system': system, 'messages': [{'role': m['role'], 'content': m['content']} for m in current]}}
             started = perf_counter()
             try:
                 result = self._actor_text(system, current, trace, name)
@@ -1101,8 +1200,8 @@ class TurnPipeline:
                        'plans': context['packet']['unfinished_ledger']}
             retrieval_warning = '返答の埋め込み検索に失敗。Packet の根拠で検査します。'
         # Stable instructions/world/expression precede all turn-specific data.
-        system = (read_prompt("check" if schema is Check else "extract") + character_prefix(self.character)
-                  + prompt_context(context['packet']['partner_requests']))
+        system = (character_prefix(self.character) + prompt_context(context['packet']['partner_requests'])
+                  + '\n\n' + read_prompt('check' if schema is Check else 'extract'))
         retrieval_ms = (perf_counter() - started)*1000
         context = {"ai_question": context["ai_question"], **{k: v for k, v in context.items() if k != "_reply_candidates"}}
         messages = [{"role": "user", "content": json.dumps({**context, "assistant_text": reply}, ensure_ascii=False)}]

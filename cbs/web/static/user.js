@@ -1,6 +1,7 @@
 import {newsEntries,refreshNews,newsScreen} from './news.js';
 import {partnerTimeline} from './note-timeline.js';
 import {lifeDetails} from './note-life.js';
+import {noteAspects} from './note-aspects.js';
 import {focusNoteScene,partnerNote} from './partner-note.js';
 import {dayNotice} from './days.js';
 import {startShareNotice} from './share.js';
@@ -9,7 +10,7 @@ import {showCostNotice, checkCostNotice} from './costs.js';
 import {showFailures, refreshFailures} from './failures.js';
 import {photoComposer, photoHistory, sendingPhotos} from './photos.js';
 import {requestNotice} from './requests.js';
-import {api, apiError, scoped, $, node, face, icon, chatBand, shell, report, partnerId, selectPartner, displayDefaults, replyBubbles, typingIndicator, waitingPresentation} from './ui.js';
+import {api, apiError, scoped, $, node, face, icon, chatBand, shell, report, partnerId, selectPartner, setLookVersion, lookAsset, displayDefaults, replyBubbles, typingIndicator, waitingPresentation} from './ui.js';
 import {settingsScreen, connectionGate, settingsRoute} from './settings.js';
 import {leaveSettings,clearSettingsNavigation,settingsHash} from './settings-navigation.js';
 import {configureVoice, stopVoice, voiceButton, autoplayTurn} from './voice.js';
@@ -20,6 +21,7 @@ import {startResident, notifyResident, markResidentReady} from './resident.js';
 let band;
 let display={...displayDefaults}, bubbleCancels=[];
 let partner, look, session, history=[], busy=false, ready=false, viewVersion=0, lastDay, waiting, openingWait, sendSequence=0, notifyForming=true, pendingResidentTurn=new URLSearchParams(location.search).get('resident_turn'),pendingResidentFocus=false,navigating=false;
+let syncInFlight, lastSync=-Infinity, activeSends=0, bandRequest=0, preloadedLook=false;
 const attachments=photoComposer({composer:$('composer'),input:$('message'),button:$('photo-add'),picker:$('photo-files'),previews:$('photo-previews'),status:$('photo-status'),onError:report,active:()=>ready&&(location.hash||'#talk')==='#talk'});
 const mic=microphone({button:$('mic'),status:$('mic-status'),input:$('message'),composer:$('composer'),stopVoice,onError:report,active:()=>ready&&!busy&&(location.hash||'#talk')==='#talk',onLock:value=>{$('send').disabled=value||busy;},openTalk:async()=>{if(!ready)return false;if(location.hash!=='#talk'){window.history.replaceState(null,'','#talk');await view();}return true;}});
 function clock(time){return new Date(time).toLocaleTimeString('ja-JP',{hour:'2-digit',minute:'2-digit'});}
@@ -49,7 +51,6 @@ function message(text,time,{user=false,expression='neutral',proactive=false,thin
   $('messages').append(article);if(!user&&!thinking)voiceButton(meta,turnId,{autoplay:autoplay&&!mic.active,pending,proactive});if(selfForming)formingNotice(article);requestNotice(article,requestNotices);dayNotice(article,dayNotices);return {article,content};
 }
 function renderHistory() {
-  refreshShareInvite();
   for(const cancel of bubbleCancels)cancel();bubbleCancels=[];
   $('screen').replaceChildren(node('div',undefined,'messages'));$('screen').firstChild.id='messages';lastDay=null;
   $('content').querySelector('.chat-band')?.remove();band=null;
@@ -58,16 +59,24 @@ function renderHistory() {
     if(turn.user_text||turn.photos?.length){separator(turn.created_at);const shown=message(turn.user_text,turn.created_at,{user:true});if(turn.status==='completed')readReceipt(shown);photoHistory(shown.content.parentNode,turn.photos,async id=>{turn.photos=turn.photos.filter(p=>p.id!==id);});}
     if(turn.assistant_text&&turn.status==='completed'){separator(turn.assistant_at||turn.created_at);message(turn.assistant_text,turn.assistant_at||turn.created_at,{expression:turn.expression||'neutral',proactive:turn.kind==='proactive',turnId:turn.id,selfForming:turn.self_forming,requestNotices:turn.request_notices,dayNotices:turn.day_notices});}
   }
-  band=chatBand($('content'),partner.name,look.expressions,history.filter(t=>t.assistant_text&&t.status==='completed').at(-1)?.expression||'neutral');newsEntries('talk');
+  band=chatBand($('content'),partner.name,look.expressions,latestExpression()||'neutral');newsEntries('talk');
   if(!history.length){separator(new Date().toISOString());}
   if(!history.some(t=>t.user_text))$('screen').append(node('p','今日のことでも、ふと思ったことでも。ひとことから話してみてください。','hint'));
 }
+const isTouch=()=>Boolean(window.matchMedia?.('(pointer: coarse)').matches);
+const onTalk=()=>(location.hash||'#talk')==='#talk';
+const nearTalkEnd=()=>document.documentElement.scrollHeight-window.innerHeight-window.scrollY<180;
+function scrollResidentTurn(){
+  if(pendingResidentTurn==null)return false;
+  const target=[...document.querySelectorAll('[data-turn-id]')].find(e=>e.dataset.turnId===String(pendingResidentTurn));
+  if(!target)return false;
+  pendingResidentTurn=null;target.scrollIntoView?.({block:'center'});return true;
+}
 function scrollEnd(){
-  if((location.hash||'#talk')!=='#talk')return;
-  const target=pendingResidentTurn==null?null:[...document.querySelectorAll('[data-turn-id]')].find(e=>e.dataset.turnId===String(pendingResidentTurn));
-  if(target){pendingResidentTurn=null;target.scrollIntoView?.({block:'center'});return;}
+  if(!onTalk()||scrollResidentTurn())return;
   window.scrollTo({top:document.documentElement.scrollHeight,behavior:'instant'});
 }
+window.visualViewport?.addEventListener('resize',()=>{if((location.hash||'#talk')==='#talk'&&document.documentElement.scrollHeight-window.innerHeight-window.scrollY<220)scrollEnd();});
 function refreshShareInvite(){
   const version=viewVersion,cid=partner?.id;
   void startShareNotice($('composer'),{active:()=>version===viewVersion&&cid===partner?.id&&(location.hash||'#talk')==='#talk'});
@@ -76,8 +85,60 @@ function setBusy(value){busy=value;attachments.setBusy(value);mic.setBusy(value)
 async function loadConversation() {
   const sessions=await api('/api/sessions');
   const histories=await Promise.all(sessions.map(s=>api(`/api/sessions/${s.id}/turns`)));
-  history=histories.flat().sort((a,b)=>a.created_at.localeCompare(b.created_at)||a.id-b.id);
-  session=sessions[0]||await api('/api/sessions',{});
+  return {history:histories.flat().sort((a,b)=>a.created_at.localeCompare(b.created_at)||a.id-b.id),
+    session:sessions[0]||await api('/api/sessions',{})};
+}
+const latestExpression=()=>history.findLast(t=>t.assistant_text&&t.status==='completed')?.expression;
+const historySignature=turns=>JSON.stringify(turns.map(t=>[
+  t.id,t.status,t.kind,t.user_text,t.assistant_text,t.created_at,t.assistant_at,t.expression,
+  (t.photos||[]).map(p=>[p.id,p.width,p.height,p.description]),!!t.self_forming,t.request_notices||[],t.day_notices||[],
+]));
+async function refreshTalkBand(){
+  if(!band||!onTalk())return;
+  const ownBand=band,request=++bandRequest;
+  const note=await api('/api/note');
+  if(band!==ownBand||request!==bandRequest||!onTalk())return;
+  ownBand.summary(note.status_line);
+  if(!latestExpression())ownBand.expression(note.current_expression||'neutral');
+}
+// The input unlocks on the reply event. Late stream events still update that reply.
+const canSyncTalk=()=>ready&&!busy&&!activeSends&&!mic.active&&!openingWait&&onTalk();
+function syncTalk({force=false}={}){
+  if(!canSyncTalk())return;
+  if(syncInFlight){
+    const {version,promise}=syncInFlight;
+    return force&&version!==viewVersion?promise.then(()=>syncTalk({force})):promise;
+  }
+  const now=performance.now();
+  if(!force&&now-lastSync<2000)return;
+  lastSync=now;
+  const version=viewVersion, sequence=sendSequence, before=historySignature(history);
+  const current=()=>version===viewVersion&&sequence===sendSequence&&canSyncTalk();
+  const promise=loadConversation().then(latest=>{
+    if(!current()||before!==historySignature(history))return;
+    session=latest.session;
+    if(before===historySignature(latest.history))return;
+    const follow=nearTalkEnd();
+    history=latest.history;renderHistory();
+    if(follow)scrollEnd();
+  }).catch(()=>{}).then(()=>{
+    if(current())return refreshTalkBand().catch(()=>{});
+  }).finally(()=>{syncInFlight=null;});
+  syncInFlight={version,promise};
+  return promise;
+}
+async function resumeResidentTalk({scrollOnMissing=false}={}){
+  if(location.hash&&location.hash!=='#talk'){location.hash='#talk';return;}
+  if(pendingResidentFocus){pendingResidentFocus=false;$('message').focus();}
+  await syncTalk({force:true});
+  if(onTalk()&&pendingResidentTurn!=null&&!scrollResidentTurn()&&scrollOnMissing)scrollEnd();
+}
+function preloadLook(){
+  if(preloadedLook||typeof Image!=='function')return;
+  preloadedLook=true;
+  for(const slot of (look.expressions||[]).slice(0,8)){
+    const img=new Image();img.decoding='async';img.fetchPriority='low';img.src=lookAsset(slot,partner.id);
+  }
 }
 function readReceipt(shown){
   if(!shown||shown.article.querySelector('.read-receipt'))return;
@@ -109,15 +170,17 @@ async function proactiveReply(result,{notify=true}={}){
   if(history.some(t=>t.id===turn.id))return;
   history.push(turn);
   if($('messages')){separator(result.assistant_at);message(result.assistant_text,result.assistant_at,{expression:result.expression,proactive:true,animate:true,turnId:result.turn_id,autoplay:true,live:true});scrollEnd();}
+  void refreshTalkBand().catch(()=>{});
   if(notify)await notifyResident(partner,result,session.id);
 }
 async function send(e) {
   e.preventDefault();if(busy||mic.active||!session)return;const text=$('message').value.trim();if(!text&&!attachments.count)return;
   openingWait?.presentation.finish();openingWait=null;
-  stopVoice();$('error').hidden=true;const at=new Date().toISOString();separator(at);const shownUser=message(text,at,{user:true});$('screen').querySelector('.hint')?.remove();$('message').value='';resizeMessage();
+  stopVoice();$('error').hidden=true;const at=new Date().toISOString();separator(at);const shownUser=message(text,at,{user:true});$('screen').querySelector('.hint')?.remove();$('message').value='';resizeMessage();if(isTouch())$('message').blur();
   // Text and photos leave the input together and appear in your bubble together; a failure puts both back.
   const taken=attachments.take(),sending=sendingPhotos(shownUser.content.parentNode,taken);setBusy(true);
   const requestStarted=performance.now(), requestSession=session.id, requestPartner=partner.id, requestSequence=++sendSequence;
+  activeSends++;
   const ownWaiting={userText:text,userAt:at,shownUser};waiting=ownWaiting;beginWaiting(ownWaiting);scrollEnd();let reply=false;
   try{
     const photos=await attachments.payload(taken);
@@ -132,7 +195,7 @@ async function send(e) {
       if(type==='error')throw apiError(data);
       if(type==='llm_failures')showFailures(data.notices);
       if(type==='reply'){reply=true;ownWaiting.replied=true;ownWaiting.presentation.finish(true);const turn={...data,id:data.turn_id,user_text:text,created_at:at,status:'completed',kind:'conversation'};history.push(turn);sending?.remove();attachments.release(taken);photoHistory(ownWaiting.shownUser.content.parentNode,data.photos,async id=>{turn.photos=turn.photos.filter(p=>p.id!==id);});if($('messages')){separator(data.assistant_at);message(data.assistant_text,data.assistant_at,{expression:data.expression,turnId:data.turn_id,autoplay:true,live:true,pending:data.expression_pending});}}
-      if(type==='reply'){const shown=performance.now()-requestStarted;setBusy(false);if(waiting===ownWaiting)waiting=null;window.cbsLatency??=new Map();window.cbsLatency.set(data.turn_id,{reply_shown_ms:shown,input_enabled_ms:performance.now()-requestStarted});try{window.sessionStorage.setItem(`cbs.latency.${data.turn_id}`,JSON.stringify(window.cbsLatency.get(data.turn_id)));}catch{/* Optional telemetry must not interrupt the reply stream. */}if(!$('composer').hidden)$('message').focus();}
+      if(type==='reply'){const shown=performance.now()-requestStarted;setBusy(false);if(waiting===ownWaiting)waiting=null;window.cbsLatency??=new Map();window.cbsLatency.set(data.turn_id,{reply_shown_ms:shown,input_enabled_ms:performance.now()-requestStarted});try{window.sessionStorage.setItem(`cbs.latency.${data.turn_id}`,JSON.stringify(window.cbsLatency.get(data.turn_id)));}catch{/* Optional telemetry must not interrupt the reply stream. */}if(!$('composer').hidden&&!isTouch())$('message').focus();}
       if(type==='expression'){
         const turn=history.find(t=>t.id===data.turn_id),wasPending=turn?.expression_pending;if(turn){turn.expression=data.expression;turn.expression_pending=false;}
         const article=[...document.querySelectorAll('[data-turn-id]')].find(e=>e.dataset.turnId===String(data.turn_id));
@@ -158,7 +221,16 @@ async function send(e) {
     while(true){const {value,done}=await reader.read();buffer+=decoder.decode(value||new Uint8Array(),{stream:!done}).replaceAll('\r\n','\n');let split;while((split=buffer.indexOf('\n\n'))!==-1){const frame=buffer.slice(0,split);buffer=buffer.slice(split+2);if(frame.startsWith('event:'))event(frame);}if(done)break;}
     if(!reply)throw new Error('接続が途切れました。会話を読み直してください。');
   }catch(error){ownWaiting.presentation.finish(reply);if(requestSequence===sendSequence)report(error);if(!reply){$('message').value=text;resizeMessage();sending?.remove();attachments.restore(taken);}}
-  finally{void refreshFailures();if(reply)refreshShareInvite();if(waiting===ownWaiting){waiting=null;setBusy(false);}if(!reply){try{await loadConversation();if((location.hash||'#talk')==='#talk')renderHistory();}catch(error){report(error);}}scrollEnd();if(!$('composer').hidden)$('message').focus();}
+  finally{
+    void refreshFailures();
+    if(reply)refreshShareInvite();
+    if(waiting===ownWaiting){waiting=null;setBusy(false);}
+    if(!reply){try{({history,session}=await loadConversation());if(onTalk()){refreshShareInvite();renderHistory();}}catch(error){report(error);}}
+    activeSends--;
+    void refreshTalkBand().catch(()=>{});
+    scrollEnd();
+    if(!$('composer').hidden&&!isTouch())$('message').focus();
+  }
 }
 const NOTE_TIME_SUFFIX='の時間';
 const noteHashes=['#note','#note/partner','#note/diary','#note/user'];
@@ -171,7 +243,7 @@ const noteSubtitles=name=>[`${name}がひとりで過ごした時間や、ふと
 async function noteScreen(parent,version) {
   const [note,noteLook]=await Promise.all([api('/api/note'),api('/api/look')]);
   if(version!==viewVersion)return;
-  look=noteLook;
+  look=noteLook;setLookVersion(partner.id,look.version);
   const tabs=node('div',undefined,'row note-tabs');tabs.setAttribute('role','tablist');tabs.setAttribute('aria-label','ノートの種類');const content=node('div',undefined,'set');content.id='notebook-panel';content.setAttribute('role','tabpanel');parent.append(tabs,content);
   const buttons=[],factView={public:5,private:5,privateOpen:false};
   let active,timelinePage;
@@ -218,10 +290,13 @@ function haruNote(parent,note,look,refresh) {
   partnerHeader(parent,note,look);
   parent.append(node('p','会話のなかで、ふと教えてくれたこと。自然な人となりを、少しずつ書き留めています。','muted'));
   const {books=[],interests=[],past=[]}=note;
-  const empty=!note.life_details?.length&&!note.self_traits?.length&&!note.self_forming?.length&&!books.length&&!note.now_summary&&!interests.length&&!past.length;
-  if(empty){parent.append(node('p',`まだ、白いページです。話していくうちに、${note.name||'あなたのパートナー'}のことが少しずつここに残っていきます。`,'note-closing'));return;}
+  const empty=!note.life_details?.length&&!note.self_traits?.length&&!note.self_forming?.length&&!books.length&&!note.now_summary&&!interests.length&&!past.length&&!note.aspects?.beliefs?.length&&!note.aspects?.communication?.length;
+  if(empty)parent.append(node('p',`まだ、白いページです。話していくうちに、${note.name||'あなたのパートナー'}のことが少しずつここに残っていきます。`,'note-closing'));
+  if(empty&&!note.aspects)return;
   const list=node('div',undefined,'note-list');parent.append(list);
   lifeDetails(list,note.life_details,refresh);
+  if(note.aspects)noteAspects(list,note.aspects,refresh);
+  if(empty)return;
   if(note.now_summary){const c=node('section',undefined,'card');c.append(node('h3','今の様子'),node('p',note.now_summary));list.append(c);}
   if(books.length){const c=node('section',undefined,'card');c.append(node('h3','読んでいる本'));for(const b of books)c.append(node('p',`${b.title} / ${b.author}`),node('p',`${b.read_count} / ${b.chunk_count} 区切り${b.finished_at?'・読了':''}`,'small muted'));list.append(c);}
   if(interests.length){const c=node('section',undefined,'card');c.append(node('h3','好きなこと、気になること'));const items=node('ul',undefined,'interest-list');c.append(items);for(const i of interests){const item=node('li');item.append(node('span',i.topic));if(i.new)item.append(node('span','NEW','badge note-new'));if(i.detail&&i.detail!==i.topic)item.append(node('p',i.detail,'small muted'));items.append(item);}list.append(c);}
@@ -242,7 +317,21 @@ async function view() {
   $('composer').hidden=tab!=='talk';$('content').classList.toggle('chat-col',tab==='talk');
   // In a long chat the page top is far away; keep failure text beside the input instead.
   if(tab==='talk')$('composer').prepend($('llm-failures'),$('error'));else $('screen').before($('llm-failures'),$('error'));$('screen').replaceChildren();$('error').hidden=true;if($('llm-failures'))$('llm-failures').hidden=true;void refreshFailures();
-  if(tab==='talk'){const cfg=await api('/api/settings');if(version!==viewVersion)return;display={...displayDefaults,...cfg.display};configureVoice(cfg.tts);attachments.configure(cfg.photos);mic.configure(cfg.stt_status);notifyForming=cfg.early?.notify??true;renderHistory();const ownBand=band;void api('/api/note').then(note=>{if(version!==viewVersion||band!==ownBand)return;ownBand.summary(note.now_summary);if(!history.filter(t=>t.assistant_text&&t.status==='completed').at(-1)?.expression)ownBand.expression(note.current_expression||'neutral');}).catch(()=>{});void checkCostNotice($('messages'),cfg);void checkMentionNotice(partner?.name);if(busy&&waiting&&!waiting.replied){if(waiting.shownUser){separator(waiting.userAt);waiting.shownUser=message(waiting.userText,waiting.userAt,{user:true});$('screen').querySelector('.hint')?.remove();}waiting.presentation.paint();}if(openingWait){openingWait.presentation.paint();}scrollEnd();if(pendingResidentFocus){pendingResidentFocus=false;$('message').focus();}return;}
+  if(tab==='talk'){
+    const cfg=await api('/api/settings');if(version!==viewVersion)return;
+    display={...displayDefaults,...cfg.display};configureVoice(cfg.tts);attachments.configure(cfg.photos);mic.configure(cfg.stt_status);notifyForming=cfg.early?.notify??true;
+    preloadLook();refreshShareInvite();renderHistory();
+    void refreshTalkBand().catch(()=>{});
+    void checkCostNotice($('messages'),cfg);void checkMentionNotice(partner?.name);
+    if(busy&&waiting&&!waiting.replied){
+      if(waiting.shownUser){separator(waiting.userAt);waiting.shownUser=message(waiting.userText,waiting.userAt,{user:true});$('screen').querySelector('.hint')?.remove();}
+      waiting.presentation.paint();
+    }
+    if(openingWait)openingWait.presentation.paint();
+    if(pendingResidentTurn==null)scrollEnd();
+    if(pendingResidentTurn!=null||pendingResidentFocus)void resumeResidentTalk({scrollOnMissing:true});
+    return;
+  }
   const detached=node('div',undefined,'set');
   try{
     const markRead=await (tab==='news'?newsScreen(detached):tab==='note'?noteScreen(detached,version):settingsScreen(detached,partner.name));
@@ -274,7 +363,8 @@ if(window.ResizeObserver)new ResizeObserver(()=>{
 }).observe($('composer'));
 const failurePoll=setInterval(()=>{if(ready&&!document.hidden)void refreshFailures();},10000);
 failurePoll.unref?.();
-window.addEventListener('focus',()=>{if(ready){void refreshFailures();void refreshNews();}});
+window.addEventListener('focus',()=>{if(ready){void refreshFailures();void refreshNews();void syncTalk();}});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&ready)void syncTalk();});
 const newsPoll=setInterval(()=>{if(ready&&!document.hidden)void refreshNews();},60000);newsPoll.unref?.();
 // The one-time restore notice waits for the chat screen: after a restore without keys the
 // 「はじめに」 setup comes first, and its "open settings" link would not lead anywhere there.
@@ -291,8 +381,8 @@ window.addEventListener('hashchange',()=>{void restoreNoticeOnTalk().catch(()=>{
   if(!partner&&partnerId){selectPartner('');partner=(await api('/api/partner')).partner;}
   if(!partner){selectPartner('');location.replace('/wizard'+location.search);return;}
   if(!location.hash.startsWith('#settings')&&await connectionGate($('screen'))){shell('settings',partner.name);$('composer').hidden=true;return;}
-  selectPartner(partner.id);look=await api('/api/look');$('message').placeholder=`${partner.name}に話しかける…`;
-  await loadConversation();ready=true;await view();void restoreNoticeOnTalk().catch(()=>{});await markResidentReady();
+  selectPartner(partner.id);look=await api('/api/look');setLookVersion(partner.id,look.version);$('message').placeholder=`${partner.name}に話しかける…`;
+  ({history,session}=await loadConversation());ready=true;await view();void restoreNoticeOnTalk().catch(()=>{});await markResidentReady();
   await startResident({opening,settings:()=>api('/api/settings'),busy:()=>busy||mic.active||!!openingWait,
     habit:()=>api('/api/proactive/habit',{session_id:session.id,after_turn_id:Math.max(0,...history.map(t=>t.id))}),
     idle:()=>api('/api/proactive/idle',{session_id:session.id,after_turn_id:Math.max(0,...history.map(t=>t.id))}),
@@ -300,9 +390,9 @@ window.addEventListener('hashchange',()=>{void restoreNoticeOnTalk().catch(()=>{
     onOpen:async target=>{
       if(target.characterId!==partner.id)return;
       pendingResidentTurn=target.turnId;
-      if(location.hash!=='#talk')location.hash='#talk';else await view();
+      await resumeResidentTalk();
     },onFocus:async()=>{
       pendingResidentFocus=true;
-      if(location.hash!=='#talk')location.hash='#talk';else await view();
+      await resumeResidentTalk();
     },onError:report});
 }catch(e){report(e);}})();

@@ -127,6 +127,7 @@ class BootstrapInput(Strict):
     text: str | None = None
     import_batch_ids: list[str] = Field(default_factory=list, max_length=12)
     now: NowInput = Field(default_factory=NowInput)
+    course: Literal['quick', 'detailed'] = 'detailed'
     answers: dict[str, AnswerValue] = Field(default_factory=dict)
     life: dict[str, AnswerValue] = Field(default_factory=dict)
     adaptive_questions: list[AdaptiveQuestion] = Field(default_factory=list, max_length=4)
@@ -169,7 +170,25 @@ class QuotedContact(QuotedValue):
     value: Literal['A', 'B1', 'B2', 'C']
 
 
+class QuotedWorldPreset(QuotedValue):
+    value: Literal['現代日本', '現代の日本以外', '和風ファンタジー', '西洋ファンタジー', '近未来', 'SF', 'その他']
+
+
+class QuotedBirthday(Strict):
+    month: int = Field(ge=1, le=12)
+    day: int = Field(ge=1, le=31)
+    year: int | None = None
+    quote: str = Field(min_length=1)
+
+
+class QuotedLike(Strict):
+    topic: str = Field(min_length=1, pattern=r'\S')
+    detail: str | None = None
+    quote: str = Field(min_length=1)
+
+
 class ReaderWorld(Strict):
+    preset: QuotedWorldPreset | None = None
     era: QuotedValue | None = None
     region: QuotedValue | None = None
     reality: QuotedReality | None = None
@@ -179,6 +198,10 @@ class ReaderWorld(Strict):
 
 class ReaderProfile(Strict):
     name: QuotedValue | None = None
+    age: QuotedValue | None = None
+    gender: QuotedValue | None = None
+    birthday: QuotedBirthday | None = None
+    likes: list[QuotedLike] = Field(default_factory=list, max_length=12)
     world: ReaderWorld = Field(default_factory=ReaderWorld)
     ai_prompt_definition: QuotedValue | None = None
 
@@ -305,6 +328,7 @@ class SeedModel(Strict):
     domains: list[SeedDomain]
     life_history: SeedLife
     tensions: list[Tension]
+    beliefs: list[str] = Field(default_factory=list, max_length=4)
 
 
 class SecondPerson(Strict):
@@ -353,6 +377,7 @@ class SeedExpression(Strict):
     items: list[ExpressionItem]
     elaborate_default: Elaboration
     current_life: list[ExpressionItem]
+    communication: list[str] = Field(default_factory=list, max_length=3)
 
 
 class WorldNotes(Strict):

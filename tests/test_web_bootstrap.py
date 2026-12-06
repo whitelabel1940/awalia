@@ -44,6 +44,8 @@ def test_wizard_plan_create_confirm_no_overwrite_and_switch(pipeline, tmp_path):
         assert len(created['result']['seed_memories']) == 8
         assert created['result']['introduction'] == '紹介文'
         assert created['result']['author_review'] == []
+        assert created['result']['course'] == 'detailed'
+        assert created['result']['life_preview'] == {'known': [], 'secrets': []}
         assert all(set(d) == {'description'} for d in created['result']['open_domains'])
         assert not (root / data.id).exists()
         assert len(client.get('/api/characters').json()) == 1
@@ -109,8 +111,9 @@ def test_augment_only_unanswered_preserves_files_and_prior_answers(pipeline, tmp
                 'known': '寄り添う', 'evidence': [f'author:R{i}'], 'related_signatures': [], 'soft_prior': None} for i in [1, 2]]
     pipeline.client = FakeLLMClient(json_responses=[{'domains': domains}, {'problems': []}])
     with TestClient(app) as client:
-        expected_questions = {f'R{i}' for i in range(1, 11)} | {'Q3', 'Q7', 'Q9', 'Q11', 'Q12', 'A4'}
+        expected_questions = {f'R{i}' for i in range(1, 11)} | {'Q3', 'Q7', 'Q9', 'Q11', 'Q12'}
         assert {q['id'] for q in client.get('/api/characters/fixture/augment').json()['questions']} == expected_questions
+        assert client.post('/api/characters/fixture/augment', json={'answers': {'A4': ['A']}}).status_code == 409
         assert client.post('/api/characters/fixture/augment', json={'answers': {'R1': ['Z']}}).status_code == 422
         job = finish(client, client.post('/api/characters/fixture/augment', json={'answers': {'R1': ['A'], 'R2': ['C']}}))
         assert job['status'] == 'done', job

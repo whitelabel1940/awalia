@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from cbs import clock, probe
-from cbs.config import load_config
+from cbs.config import MemoryConfig, load_config
 from cbs.llm import FakeLLMClient, RoutingLLMClient
 from cbs.memory import retrieve, strength
 from cbs.pipeline import PreJudge, TurnPipeline, assemble_packet
@@ -74,7 +74,8 @@ def test_steward_counts_different_conversations_inside_one_session(store, charac
         assert len({e["conversation_id"] for e in store.list_episodes('fixture')}) == 2
 
 
-def test_forty_exchanges_chunk_open_and_no_duplicates(store):
+def test_configured_forty_exchange_chunk_leaves_conversation_open_without_duplicates(store):
+    store.memory_config = MemoryConfig(live_chunk_exchanges=40)
     with clock.at("2026-10-12 10:00"):
         sid = store.create_session('fixture')["id"]
         store.add_turn(sid, "bad", None, {}, status="failed")
@@ -253,6 +254,7 @@ def test_fact_learned_time_uses_the_actual_source_turn(pipeline):
 
 
 def test_retrieval_rank_top_eight_and_embedding_failure_nonblocking(pipeline):
+    pipeline.config.memory.today_episode_max = 0
     with clock.at("2026-10-12 12:00"):
         remember(pipeline, clock.iso(), [FACT])
         with pipeline.store.connect() as connection:
@@ -260,7 +262,7 @@ def test_retrieval_rank_top_eight_and_embedding_failure_nonblocking(pipeline):
                 connection.execute("INSERT INTO memory_episodes (character_id, conversation_id, started_at, ended_at, summary, details, importance, pinned, embedding, created_at) "
                     "SELECT character_id, conversation_id, started_at, ended_at, ?, details, ?, pinned, ?, created_at FROM memory_episodes WHERE id=1",
                     (str(i), i / 10, json.dumps([0, 1])))
-        pipeline.client.embedding_responses = [[[0, 1]]]
+        pipeline.client.embedding_responses = [[[0, 1], [0, 1]]]
         candidates = retrieve(pipeline, "test", [{"user_text": "前の話", "assistant_text": "テスト係の文脈"}])
         assert "前の話" in pipeline.client.embedding_calls[-1]["texts"][0]
         assert "テスト係の文脈" in pipeline.client.embedding_calls[-1]["texts"][0]

@@ -1,4 +1,4 @@
-import {api,node,action,field,openExternal,partnerId} from './ui.js';
+import {api,node,action,field,openExternal,partnerId,setLookVersion,lookAsset} from './ui.js';
 import {startCard,diaryCard,pngBlob} from './share-card.js';
 
 const COMPOSE={x:'https://x.com/intent/post?text=',bluesky:'https://bsky.app/intent/compose?text=',misskey:'https://misskey-hub.net/share/?text='};
@@ -14,9 +14,9 @@ export async function shareDialog({where,entry}){
   if(!state.available||cid!==partnerId)return;
   const look=await api('/api/look'),day=entry?.day||state.day,name=state.name;
   if(cid!==partnerId)return;
-  const asset=slot=>`/looks/${encodeURIComponent(cid)}/${slot}?v=${Date.now()}`;
-  const faceUrl=cid&&look.expressions?.length?asset('neutral'):null;
-  const coverUrl=cid&&look.cover?asset('cover'):null;
+  setLookVersion(cid,look.version);
+  const faceUrl=cid&&look.expressions?.length?lookAsset('neutral',cid):null;
+  const coverUrl=cid&&look.cover?lookAsset('cover',cid):null;
   const dialog=node('dialog',undefined,'share-dialog'),body=node('div',undefined,'set');
   dialog.setAttribute('aria-label',where==='start'?'話しはじめのシェア':'日記のシェア');
   const preview=node('div',undefined,'share-preview'),status=node('p','画像を作っています…','status');status.setAttribute('role','status');

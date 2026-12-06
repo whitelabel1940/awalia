@@ -58,12 +58,15 @@ def install_resident(app, token=None, shutdown=None, selected=None):
             raise HTTPException(403, '常駐アプリからだけ使えます。')
         from cbs import clock
         from cbs.autonomy import quiet_hours
+        from cbs.look import look_images
         cid = pipeline.config.character.id
         expression = pipeline.store.resident_expression(
             cid, pipeline.config.autonomy.resident_expression_neutral_minutes)
+        _, look_version = look_images(pipeline.characters_root / cid / 'look')
         now = clock.now()
         return {'characterId': cid, 'name': pipeline.character.model.display_name,
-                **expression,
+                # The native window uses this integer in image URLs. Keep it safe to pass through JS.
+                **expression, 'revision': int(look_version[:13], 16),
                 'quiet': quiet_hours(now.hour, pipeline.config.autonomy),
                 # Fail closed on a stalled/restarting page, including a quiet-hour boundary.
                 'validForMs': min(15000, int((3600 - now.minute * 60 - now.second - now.microsecond / 1e6) * 1000))}

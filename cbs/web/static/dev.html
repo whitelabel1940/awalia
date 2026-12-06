@@ -29,6 +29,14 @@
       <section id="secrets-panel" role="tabpanel" aria-labelledby="secrets-tab" hidden></section>
       <section id="activity-panel" role="tabpanel" aria-labelledby="activity-tab" hidden></section>
       <section id="memory-panel" role="tabpanel" aria-labelledby="memory-tab" hidden></section>
+      <template id="situation-template">
+        <section class="signature">
+          <h3>現在状態 (CS1)</h3>
+          <pre data-situation-current aria-live="polite"></pre>
+          <button type="button">現在状態をクリア</button>
+          <details><summary>直近の状態履歴</summary><pre data-situation-history></pre></details>
+        </section>
+      </template>
     </aside>
   </main>
 </body>

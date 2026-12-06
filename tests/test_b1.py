@@ -74,13 +74,17 @@ def test_review_rejects_unverifiable_voice_after_one_retry(tmp_path):
 def test_first_opening_delivers_relationship_context_to_judge(pipeline):
     pipeline.character.expression.relationship_context = {'stance': '以前から知っている相手', 'not_fixed': []}
     pipeline.character.world['contact'] = 'B2'
+    domain = next(d for d in pipeline.character.model.domains if d.id == 'R01')
+    domain.status = 'supported'
+    domain.known = '以前から知っている相手'
     with clock.at('2026-10-17 14:00'):
         sid = pipeline.store.create_session('fixture')['id']
         result = pipeline.proactive(sid)
     assert not result['speak']  # The Fake's scripted judgment remains authoritative.
     call = next(c for c in pipeline.client.calls if c.get('schema', {}).get('title') == 'Proactive')
     context = json.loads(call['messages'][0]['content'])
-    assert {d['id'] for d in context['relationship_domains']} == {f'R{i:02}' for i in range(1, 11)}
+    assert context['relationship_domains'] == [
+        {'id': 'R01', 'label': domain.label, 'status': 'supported', 'known': domain.known, 'learned': []}]
     assert context['gap_seconds'] is None and not context['recent_turns']
     assert '以前から知っている相手' in call['system'] and 'B2' in call['system']
 

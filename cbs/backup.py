@@ -21,7 +21,7 @@ import zipfile
 from cbs.shutdown import UpkeepStopped
 from cbs import clock
 
-SCHEMA_VERSION = 9  # B2 versioned existence and contact settings.
+SCHEMA_VERSION = 11  # CS1 current situation and autonomy deferral.
 FORMAT_VERSION = 1
 MAGIC = b'AWALIA-BK1\x00'
 OWNER = 'awalia-bk1'

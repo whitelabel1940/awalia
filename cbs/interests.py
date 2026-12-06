@@ -2,7 +2,7 @@
 from cbs.storage import pack_vector, unpack_vector
 import json
 import math
-from datetime import date
+from datetime import date, timedelta
 from itertools import pairwise
 
 from cbs import clock
@@ -60,6 +60,74 @@ def timed_interest(item, current=None):
             'history': history,
             'time': clock.stamp(item['first_seen'], current),
             'last_seen_time': clock.stamp(item['last_seen'], current)}
+
+
+def interest_prompt_view(item, *, include_history=False, include_time=False, extra=None):
+    view = {key: item[key] for key in ('id', 'kind', 'origin', 'status', 'elaborate', 'mention_count') if key in item}
+    for key, limit in (('topic', 120), ('detail', 300)):
+        if item.get(key) is not None:
+            view[key] = item[key][:limit]
+    if item.get('salience') is not None:
+        view['salience'] = round(item['salience'], 3)
+    if include_time:
+        for key, source in (('time', 'first_seen'), ('last_seen_time', 'last_seen')):
+            if item.get(key):
+                view[key] = item[key]
+            elif item.get(source):
+                view[key] = clock.stamp(item[source])
+    if include_history:
+        history = []
+        for entry in (item.get('history') or [])[-2:]:
+            change = {'operation': entry['operation']}
+            for side in ('before', 'after'):
+                snapshot = entry.get(side) or {}
+                change[side] = {key: snapshot[key][:120] for key in ('topic', 'detail') if snapshot.get(key) is not None}
+            history.append(change)
+        view['history'] = history
+    if extra:
+        # Only the activity coverage counters are supplemental prompt fields.
+        view.update((key, extra[key]) for key in ('handled_last_7_days', 'days_since_last_handled') if key in extra)
+    return view
+
+
+def bounded_interests(interests, *, limit=40, recent_days=14, query_vector=None, include_fading=False):
+    """Always retain established interests; fill the remaining budget by recency, authorship, and relevance."""
+    current = clock.now()
+    since = current - timedelta(days=recent_days)
+    established, recent, author, remaining = [], [], [], []
+    for item in interests:
+        if not include_fading and item.get('status') == 'fading':
+            continue
+        last_seen = item.get('last_seen') or (item.get('last_seen_time') or {}).get('iso')
+        if item.get('status') == 'established':
+            established.append(item)
+        elif last_seen and since <= clock.parse(last_seen) <= current:
+            recent.append(item)
+        elif item.get('origin') == 'author':
+            author.append(item)
+        else:
+            remaining.append(item)
+
+    def by_salience(item):
+        return (-item.get('salience', 0), item['id'])
+
+    if query_vector is not None:
+        from cbs.memory import cosine
+
+        def rank_key(item):
+            vector = item.get('embedding')
+            score = cosine(query_vector, unpack_vector(vector)) if vector else 0
+            return (-score, *by_salience(item))
+    else:
+        rank_key = by_salience
+
+    selected = sorted(established, key=by_salience)
+    for bucket in (recent, author, remaining):
+        slots = limit - len(selected)
+        if slots <= 0:
+            break
+        selected.extend(sorted(bucket, key=rank_key)[:slots])
+    return selected
 
 
 class InterestStore:

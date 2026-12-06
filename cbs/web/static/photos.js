@@ -48,7 +48,7 @@ export function photoComposer({composer,input,button,picker,previews,status,onEr
   const drop=e=>{if(!active()||![...(e.dataTransfer?.files||[])].length)return;e.preventDefault();void add(e.dataTransfer.files);};
   window.addEventListener('drop',drop);window.addEventListener('dragover',e=>{if(active()&&[...(e.dataTransfer?.types||[])].includes('Files'))e.preventDefault();});
   if(typeof ResizeObserver!=='undefined')new ResizeObserver(()=>{
-    if(composer.offsetHeight)document.documentElement.style.setProperty('--composer-space',`${composer.offsetHeight+36}px`);
+    if(composer.offsetHeight)document.documentElement.style.setProperty('--composer-space',`${composer.offsetHeight+16}px`);
   }).observe(composer);
   render();
   return {

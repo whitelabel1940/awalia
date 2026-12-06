@@ -10,9 +10,12 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_vali
 from pydantic.json_schema import SkipJsonSchema
 
 from cbs import clock
+from cbs.autonomy_store import bounded_threads, thread_prompt_view
+from cbs.interests import bounded_interests, interest_prompt_view
 from cbs.runtime import read_prompt, character_prefix
 from cbs.display_text import display_call
 from cbs.sharing import ShareChoice
+from cbs.situation import public_situation
 
 
 class AutonomyField(BaseModel):
@@ -519,11 +522,16 @@ def extract_activity(pipeline, activity_id, kind, topic, summary, trace):
     store, cid = pipeline.store, pipeline.config.character.id
     interests = store.list_interests(cid)
     try:
+        from cbs.memory import HaruExpressed, optional_query_vector
         from cbs.sharing import share_candidates
-        shares = share_candidates(pipeline, topic + '\n' + summary)
+        activity_text = topic + '\n' + summary
+        shares = share_candidates(pipeline, activity_text)
+        query = optional_query_vector(pipeline, activity_text, role='steward', purpose='autonomy') if interests else None
         update, extraction = display_call(lambda: ask(pipeline, 'activity_extract', ActivityUpdate,
-            {'activity': summary, 'activity_ref': f'activity:{activity_id}', 'share_candidates': shares,
-             'interests': [{k: v for k, v in i.items() if k != 'embedding'} for i in interests]}),
+            {'activity': summary, 'activity_ref': f'activity:{activity_id}',
+             'share_candidates': [thread_prompt_view(t) for t in shares],
+             'interests': [interest_prompt_view(i, include_time=True)
+                           for i in bounded_interests(interests, query_vector=query)]}),
             lambda r: [r[0].share.detail, *[text for i in r[0].interests for text in (i.topic, i.detail)]])
         trace['interest_extract'] = extraction
         with store.connect() as db:
@@ -531,7 +539,6 @@ def extract_activity(pipeline, activity_id, kind, topic, summary, trace):
                                      f'activity:{activity_id}', 0.8)
             store.save_research_questions(db, cid, update.research_questions, 'activity',
                 f'activity:{activity_id}', f'{kind}: {topic}'[:180])
-        from cbs.memory import HaruExpressed
         proposals = [HaruExpressed(**i.model_dump(), evidence_turns=[0]) for i in update.interests]
         store.require_embedding_model()
         vectors = for_step(pipeline.client, 'steward', 'autonomy').embed([i.topic + '\n' + i.detail for i in proposals], pipeline.config.models.embedding, role="document") if proposals else []
@@ -545,31 +552,47 @@ def extract_activity(pipeline, activity_id, kind, topic, summary, trace):
         trace.setdefault('warnings', []).append('活動は保存済み。今の層の更新に失敗しました。')
 
 
+def _defer_inner(db, cid, interval):
+    earliest = (clock.now() - interval).isoformat()
+    db.execute(
+        """INSERT INTO autonomy_schedule(character_id,last_at,deferred) VALUES (?,?,1)
+           ON CONFLICT(character_id) DO UPDATE SET deferred=1,last_at=CASE
+             WHEN julianday(last_at)<julianday(excluded.last_at) THEN excluded.last_at ELSE last_at END""",
+        (cid, earliest))
+
+
 def catch_up(pipeline, max_runs=3):
     """Runs in the existing per-DB queue. Skipped backlog is never replayed indefinitely."""
     store, cid = pipeline.store, pipeline.config.character.id
     store.expire_threads(cid, pipeline.config.autonomy.thread_expiry_days)
     store.sync_plan_threads(cid)
-    current = clock.now()
     if not pipeline.config.autonomy.inner_life:
         with store.connect() as db:
-            db.execute('INSERT INTO autonomy_schedule VALUES (?, ?) ON CONFLICT(character_id) DO UPDATE SET last_at=excluded.last_at', (cid, clock.iso()))
+            db.execute('INSERT INTO autonomy_schedule(character_id,last_at) VALUES (?,?) ON CONFLICT(character_id) '
+                       'DO UPDATE SET last_at=excluded.last_at,deferred=0', (cid, clock.iso()))
         return
     from cbs.daily_life import catch_up_daily_life
     catch_up_daily_life(pipeline)
     interval = timedelta(hours=pipeline.config.autonomy.inner_life_interval_hours)
-    with store.connect() as db:
-        row = db.execute('SELECT last_at FROM autonomy_schedule WHERE character_id=?', (cid,)).fetchone()
+    current = clock.now()
+    with store.autonomy_transaction() as db:
+        if store.activity_state(db, cid, pipeline.config.situation).blocks('inner_life'):
+            _defer_inner(db, cid, interval)
+            return
+        row = db.execute('SELECT last_at,deferred FROM autonomy_schedule WHERE character_id=?', (cid,)).fetchone()
         if row is None:
-            db.execute('INSERT INTO autonomy_schedule VALUES (?, ?)', (cid, clock.iso()))
+            db.execute('INSERT INTO autonomy_schedule(character_id,last_at) VALUES (?,?)', (cid, clock.iso()))
             return
     elapsed = current - clock.parse(row['last_at'])
-    runs = min(3, max_runs, max(0, int(elapsed / interval)))
+    runs = min(1 if row['deferred'] else 3, max_runs, max(0, int(elapsed / interval)))
     for _ in range(runs):
-        inner_life(pipeline)
+        if inner_life(pipeline) is False:
+            with store.connect() as db:
+                _defer_inner(db, cid, interval)
+            return
     if runs:
         with store.connect() as db:
-            db.execute('UPDATE autonomy_schedule SET last_at=? WHERE character_id=?', (current.isoformat(), cid))
+            db.execute('UPDATE autonomy_schedule SET last_at=?,deferred=0 WHERE character_id=?', (current.isoformat(), cid))
 
 
 def inner_life_context(pipeline, *, refresh=False):
@@ -580,10 +603,11 @@ def inner_life_context(pipeline, *, refresh=False):
     coverage = store.interest_activity_coverage(cid)
     tools = available_tools(pipeline, budget, refresh=refresh)
     context = {'now': clock.stamp(clock.iso()), 'last_conversation_gap': clock.gap(store.previous_utterance(cid)),
+               'current_situation': public_situation(store.current_situation(cid, pipeline.config.situation)),
                'now_summary': store.now_summary(cid), 'feeling': store.current_feeling(cid),
-               'interests': [{k: v for k, v in i.items() if k != 'embedding'} | coverage[i['id']]
-                             for i in sorted(interests, key=lambda i: -i['salience']) if i['status'] != 'fading'],
-               'threads': store.list_threads(cid, eligible_only=True), 'activities': store.conversation_activities(cid),
+               'interests': [interest_prompt_view(i, extra=coverage.get(i['id'])) for i in bounded_interests(interests)],
+               'threads': bounded_threads(store.list_threads(cid, eligible_only=True)),
+               'activities': store.conversation_activities(cid),
                'world_facts': store.list_world_facts(cid),
                'budget': budget, 'research_allowed': research_allowed(pipeline), 'tools': tools}
     return context, interests
@@ -595,17 +619,28 @@ def inner_life(pipeline, *, refresh=True):
     store, cid = pipeline.store, pipeline.config.character.id
     if not pipeline.config.autonomy.inner_life:
         return
+    situation_cfg = pipeline.config.situation
+    with store.autonomy_transaction() as db:
+        snapshot = store.activity_state(db, cid, situation_cfg)
+        if snapshot.blocks('inner_life'):
+            return False
     from cbs.inner import update_long_gap
-    update_long_gap(pipeline)
+    update_long_gap(pipeline, activity_snapshot=snapshot)
+    if not store.activity_permitted(snapshot, cid, situation_cfg, 'inner_life'):
+        return False
     if getattr(store, 'costs', None) and store.costs.paused():
         return
     context, interests = inner_life_context(pipeline, refresh=refresh)
+    if not store.activity_permitted(snapshot, cid, situation_cfg, 'inner_life'):
+        return False
     budget, tools = context['budget'], context['tools']
     trace, run_id, activity_id = {'tools': tools, 'budget_before': budget}, None, None
     try:
         decision, judgment = ask(pipeline, 'inner_life', InnerLife, context)
         trace['judgment'] = judgment
-        with store.connect() as db:
+        with store.autonomy_transaction() as db:
+            if not snapshot.permits(store.activity_state(db, cid, situation_cfg), 'inner_life'):
+                return False
             cursor = db.execute('INSERT INTO inner_life_runs (character_id, created_at, action, reason, status, trace_json) VALUES (?, ?, ?, ?, ?, ?)',
                                 (cid, clock.iso(), decision.action, decision.reason, 'running', dump_trace(pipeline._safe_trace(trace))))
             run_id = cursor.lastrowid
@@ -628,7 +663,10 @@ def inner_life(pipeline, *, refresh=True):
                     decision.interest_id = candidate['interest_id']
                 decision.topic = candidate['question']
             # Reserve the attempt before external work: failures also consume budget.
-            with store.connect() as db:
+            with store.autonomy_transaction() as db:
+                if not snapshot.permits(store.activity_state(db, cid, situation_cfg), 'inner_life'):
+                    db.execute("UPDATE inner_life_runs SET status='limited' WHERE id=?", (run_id,))
+                    return False
                 cursor = db.execute('INSERT INTO activities (character_id, run_id, kind, topic, summary, created_at, interest_id) VALUES (?, ?, ?, ?, ?, ?, ?)',
                                     (cid, run_id, decision.action, decision.topic, '', clock.iso(),
                                      decision.interest_id if decision.interest_id in {i['id'] for i in interests} else None))
@@ -673,7 +711,11 @@ def inner_life(pipeline, *, refresh=True):
                 safe = pipeline._safe_trace({'queries': result.queries, 'sources': result.sources})
             if not summary:
                 raise ValueError('Empty activity')
-            with store.connect() as db:
+            with store.autonomy_transaction() as db:
+                if not snapshot.permits(store.activity_state(db, cid, situation_cfg), 'inner_life'):
+                    db.execute("UPDATE activities SET status='failed' WHERE id=?", (activity_id,))
+                    db.execute("UPDATE inner_life_runs SET status='limited' WHERE id=?", (run_id,))
+                    return False
                 db.execute("UPDATE activities SET topic=?, summary=?, queries_json=?, sources_json=?, status='completed' WHERE id=?",
                            (decision.topic, summary, json.dumps(safe['queries'], ensure_ascii=False), json.dumps(safe['sources'], ensure_ascii=False), activity_id))
                 if item:
@@ -721,7 +763,7 @@ def inner_life(pipeline, *, refresh=True):
     if activity_id and status == 'completed' and decision.action != 'prepare_share':
         from cbs.inner import update_inner
         activity = next(a for a in store.conversation_activities(cid) if a['id'] == activity_id)
-        update_inner(pipeline, f'activity:{activity_id}', {'kind': 'activity', 'activity': activity})
+        update_inner(pipeline, f'activity:{activity_id}', {'kind': 'activity', 'activity': activity}, activity_snapshot=snapshot)
         from cbs.note import fill_activity_notes
         fill_activity_notes(pipeline)
 
@@ -810,25 +852,42 @@ def proactive(pipeline, session_id, mode='opening', *, cancel=None):
     trace, result = {}, {'speak': False, 'reason': '判断に失敗したため話しかけない'}
     try:
         model = store.current_model(pipeline.character)
+        from cbs.inner import relationship_domains_summary
         from cbs.sharing import spoken_context, thread_text
+        wants, other_threads = [], []
+        for thread in threads:
+            (wants if thread['direction'] and thread['motive'] else other_threads).append(thread)
         activities = store.conversation_activities(cid)
         private_policy = store.private_context(cid)
         spoken = spoken_context(pipeline, [thread_text(t) for t in threads] +
                                 [a['topic'] + '\n' + a['summary'] for a in activities] +
                                 [f['content'] for f in private_policy if f['allow_mention']])
+        recent = []
+        if last:
+            from cbs.photos import model_turns
+            with store.connect() as db:
+                recent = [dict(r) for r in db.execute(
+                    "SELECT t.id,t.created_at,t.assistant_at,substr(t.user_text,1,800) AS user_text,"
+                    "substr(t.assistant_text,1,800) AS assistant_text,t.kind FROM turns t "
+                    "WHERE t.session_id=? AND t.status='completed' AND NOT EXISTS "
+                    "(SELECT 1 FROM situations p WHERE p.character_id=? AND p.turn_id=t.id AND p.private=1) "
+                    "ORDER BY t.id DESC LIMIT 6", (last['session_id'], cid))]
+            recent = model_turns(store, list(reversed(recent)))
         decision, trace = ask(pipeline, 'proactive', Proactive,
-            {'mode': mode, 'habit': habit, 'important_days': important_days, 'now': clock.stamp(clock.iso()), 'gap_seconds': gap_seconds, 'threads': threads,
+            {'mode': mode, 'habit': habit, 'important_days': important_days, 'now': clock.stamp(clock.iso()),
+             'gap_seconds': gap_seconds,
+             'current_situation': public_situation(store.current_situation(cid, pipeline.config.situation)),
+             'threads': bounded_threads(other_threads, limit=20),
              'frequency': pipeline.config.autonomy.opening,
              'idle_previous': idle_previous,
              'user_elapsed_seconds': (clock.now() - clock.parse(last['created_at'])).total_seconds() if last and last['user_text'] else None,
              'early_candidates': early,
-             'wants': [t for t in threads if t['direction'] and t['motive']],
+             'wants': bounded_threads(wants, limit=20),
              'feeling': store.current_feeling(cid),
-             'relationship_domains': [d.model_dump(mode='json') for d in model.domains
-                                      if d.id in {f'R{i:02}' for i in range(1, 11)}],
+             'relationship_domains': relationship_domains_summary(model),
              'relationship_answers': {ref: value for ref, value in store.bootstrap_answers(cid).items()
                                       if ref.startswith('author:R')},
-             'recent_turns': store.history(last['session_id'])[-6:] if last else [],
+             'recent_turns': recent,
              'spoken_context': spoken,
              'activities': activities, 'world_facts': store.list_world_facts(cid),
              'private_facts_policy': private_policy}, pipeline.config.models.judge)
@@ -893,6 +952,8 @@ def proactive(pipeline, session_id, mode='opening', *, cancel=None):
 def inspector_activity(pipeline):
     store, cid = pipeline.store, pipeline.config.character.id
     store.expire_threads(cid, pipeline.config.autonomy.thread_expiry_days)
+    with store.connect() as db:
+        situations = store.inspect_situations(db, cid, pipeline.config.situation)
     return {'threads': store.list_threads(cid, with_history=True), 'activities': store.list_activities(cid),
             'decisions': store.list_inner_life(cid), 'budget': store.autonomy_budget(cid),
-            'opening_decisions': store.list_proactive(cid)}
+            'opening_decisions': store.list_proactive(cid), **situations}

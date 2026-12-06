@@ -188,7 +188,8 @@ output_usd = 0.50
 
 [memory]
 candidate_max = 32
-# Combined Pre-Judge pool; unused allotments return to the similarity ranking.
+today_episode_max = 6
+# After the per-kind minimums, spare Pre-Judge slots prefer today's episodes, then similarity.
 candidate_min_per_kind = { memory = 4, fact = 4, canon = 2, plan = 2, episode = 2, thread = 2, digest = 2, interest = 2, understanding = 2, book = 0 }
 # 今の層では、隣り合う根拠の日付が 5 日以上離れたら次の波と数える。
 # 定着には別々の会話・活動が 2 件以上あり、3 波以上、または 2 波以上かつ最初から最後まで 14 日以上が必要。
@@ -200,6 +201,7 @@ interest_fade_days = 45
 gap_minutes = 30
 day_boundary_hour = 4
 max_exchanges = 40
+live_chunk_exchanges = 12
 digest_age_days = 60
 digest_strength_threshold = 0.2
 # アーカイブ済みの元エピソードは、その発言と全記憶の類似度の平均より archived_margin 以上高い時だけ候補に戻る
@@ -311,6 +313,11 @@ daily_max = 3
 enabled = true
 daily_max = 1
 domains = ["amazon.co.jp", "rakuten.co.jp", "makuake.com", "camp-fire.jp", "readyfor.jp"]
+
+[situation]
+conversation_active_minutes = 60
+stale_hours = 4.0
+unknown_end_days = 3
 
 [inner]
 baseline_hours = 12

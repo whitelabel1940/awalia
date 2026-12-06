@@ -244,7 +244,7 @@ def initialize_birthday(pipeline):
     from cbs.runtime import read_prompt
     from cbs.llm.cost import for_step
     sources = {**p.character.sources, 'life_history': p.character.model.life_history.model_dump(mode='json'),
-               'expression': p.character.expression.model_dump(mode='json', by_alias=True)}
+               'expression': p.character.expression.model_dump(mode='json', by_alias=True, exclude={'communication'})}
     try:
         response = for_step(p.client, 'memory', 'memory').generate_json(p.config.models.judge, read_prompt('birthday_initial'),
             [{'role': 'user', 'content': json.dumps({'sources': sources}, ensure_ascii=False)}], BirthdayInitial)

@@ -4,10 +4,13 @@ from datetime import timedelta
 
 from cbs import clock
 
+# The public status has its own freshness rules and stays out of feeling inputs.
+FEELING_COLUMNS = 'id,character_id,created_at,sentence,levels_json,trigger_ref,origin,current_expression,expression_at'
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS daily_life_state (
  character_id TEXT PRIMARY KEY, foundation_done INTEGER NOT NULL DEFAULT 0,
- catchup_day TEXT
+ catchup_day TEXT, deferred_day TEXT
 );
 CREATE TABLE IF NOT EXISTS daily_life_slots (
  character_id TEXT NOT NULL, day TEXT NOT NULL, hour INTEGER NOT NULL,
@@ -17,7 +20,8 @@ CREATE TABLE IF NOT EXISTS daily_life_slots (
 CREATE TABLE IF NOT EXISTS inner_states (
  id INTEGER PRIMARY KEY, character_id TEXT NOT NULL, created_at TEXT NOT NULL,
  sentence TEXT NOT NULL, levels_json TEXT NOT NULL, trigger_ref TEXT NOT NULL,
- origin TEXT NOT NULL DEFAULT 'llm', current_expression TEXT, expression_at TEXT
+ origin TEXT NOT NULL DEFAULT 'llm', current_expression TEXT, expression_at TEXT,
+ status_line TEXT
 );
 CREATE TABLE IF NOT EXISTS monologues (
  id INTEGER PRIMARY KEY, character_id TEXT NOT NULL, created_at TEXT NOT NULL,
@@ -58,7 +62,9 @@ CREATE TABLE IF NOT EXISTS research_candidates (
  status TEXT NOT NULL DEFAULT 'open', used_activity INTEGER REFERENCES activities(id),
  UNIQUE(character_id, source_kind, source_ref, question)
 );
-CREATE TABLE IF NOT EXISTS autonomy_schedule (character_id TEXT PRIMARY KEY, last_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS autonomy_schedule (
+ character_id TEXT PRIMARY KEY, last_at TEXT NOT NULL, deferred INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS world_facts (
  id INTEGER PRIMARY KEY, character_id TEXT NOT NULL, content TEXT NOT NULL,
  source_title TEXT NOT NULL, activity_id INTEGER NOT NULL REFERENCES activities(id), created_at TEXT NOT NULL
@@ -74,6 +80,29 @@ CREATE TABLE IF NOT EXISTS proactive_runs (
  trace_json TEXT NOT NULL DEFAULT '{}', UNIQUE(character_id, mode, anchor)
 );
 """
+
+
+def thread_prompt_view(thread, *, detail_limit=300):
+    keys = ('id', 'ref', 'kind', 'status', 'direction', 'weight', 'due_at', 'source_ref',
+            'trigger_ref', 'told_at', 'private', 'may_initiate', 'allow_mention')
+    view = {key: thread[key] for key in keys if key in thread and (thread[key] is not None or key == 'told_at')}
+    for key, limit in (('topic', 120), ('detail', detail_limit), ('motive', 250), ('told_detail', 200)):
+        if thread.get(key) is not None:
+            view[key] = thread[key][:limit]
+    return view
+
+
+def bounded_threads(threads, *, limit=30, detail_limit=300, keep_refs=()):
+    keep_refs = set(keep_refs)
+
+    def priority(thread):
+        at = thread.get('updated_at') or thread.get('created_at')
+        return (thread.get('ref') in keep_refs, thread.get('weight', 0),
+                clock.parse(at).timestamp() if at else float('-inf'), thread['id'])
+
+    ranked = sorted(threads, key=priority, reverse=True)
+    count = max(limit, sum(thread.get('ref') in keep_refs for thread in ranked))
+    return [thread_prompt_view(thread, detail_limit=detail_limit) for thread in ranked[:count]]
 
 
 def eligible(thread, when=None):
@@ -193,13 +222,31 @@ class AutonomyStore:
                 'fallbackExpression': fallback,
                 'replyRemainingMs': max(0, int(remaining * 1000)) if active else None}
 
+    def current_status_line(self, character_id, *, max_hours=None):
+        """Return the latest displayable line while it is still fresh."""
+        from cbs.situation import situation_replaced_after
+        with self.connect() as db:
+            db.execute('BEGIN')
+            row = db.execute("SELECT created_at,status_line FROM inner_states WHERE character_id=? "
+                             "AND origin='llm' AND status_line IS NOT NULL AND status_line != '' "
+                             "ORDER BY julianday(created_at) DESC,id DESC LIMIT 1", (character_id,)).fetchone()
+            if row and situation_replaced_after(db, character_id, row['created_at']):
+                return None
+        if not row or clock.local_date(row['created_at']) != clock.today():
+            return None
+        if max_hours is None:
+            from cbs.config import InnerConfig
+            max_hours = (getattr(self, 'inner_config', None) or InnerConfig()).status_line_hours
+        age = (clock.now() - clock.parse(row['created_at'])).total_seconds()
+        return row['status_line'] if 0 <= age <= max_hours * 3600 else None
+
     def current_feeling(self, character_id):
         from cbs.inner import BASELINE, LEVELS
         from cbs.config import InnerConfig
         cfg = getattr(self, 'inner_config', InnerConfig())
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
-            row = db.execute("SELECT * FROM inner_states WHERE character_id=? AND origin IN ('llm','time') "
+            row = db.execute(f"SELECT {FEELING_COLUMNS} FROM inner_states WHERE character_id=? AND origin IN ('llm','time') "
                              "ORDER BY id DESC LIMIT 1", (character_id,)).fetchone()
             if not row:
                 return None
@@ -224,7 +271,7 @@ class AutonomyStore:
         self.current_feeling(character_id)
         with self.connect() as db:
             return [{**dict(r), 'levels': json.loads(r['levels_json']), 'ref': f"inner:{r['id']}"}
-                    for r in db.execute('SELECT * FROM inner_states WHERE character_id=? ORDER BY id', (character_id,))]
+                    for r in db.execute(f'SELECT {FEELING_COLUMNS} FROM inner_states WHERE character_id=? ORDER BY id', (character_id,))]
 
     def list_monologues(self, character_id):
         with self.connect() as db:

@@ -330,6 +330,9 @@ def save_existence(pipeline, expected, *, undo=False):
         _locked_version(row, expected, fingerprint, undo)
         before = _snapshot(raw_before)
         after = json.loads(row['before_json']) if undo else _edited_snapshot(before, pipeline.config, expected)
+        touch_situation = (undo or any(_world(before).get(key) != _world(after).get(key)
+                                       for key in ('being', 'contact', 'contact_note'))
+                           or before['expression.yaml']['data']['existence'] != after['expression.yaml']['data']['existence'])
         raw_after = _new_file_contents(after, cid)
         for name in FILES:
             if before[name] == after[name]:
@@ -357,6 +360,9 @@ def save_existence(pipeline, expected, *, undo=False):
                             changed.append(name)
                     character = load_character(cid, root=pipeline.characters_root)
                     character = character.model_copy(update={'sources': pipeline.store.author_sources(character)})
+                    if touch_situation:
+                        from cbs.situation import clear_situation
+                        clear_situation(db, cid)
                     db.commit()
                 except BaseException:
                     restore_error = None

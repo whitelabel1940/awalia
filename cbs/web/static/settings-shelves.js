@@ -1,6 +1,6 @@
 import {telemetrySettings} from './telemetry.js';
 import {researchSettings} from './research.js';
-import {api,node,field,select,action,card,partnerId,face,displayDefaults,shell,icon} from './ui.js';
+import {api,node,field,select,action,card,partnerId,face,setLookVersion,lookAsset,displayDefaults,shell,icon} from './ui.js';
 import {preference,remember,applyTheme,applyAccent,accents} from './theme.js';
 import {requestSettings} from './requests.js';
 import {existenceSettings} from './existence.js';
@@ -44,10 +44,10 @@ export async function settingsShelves(parent,name,savedSettings){
         if(hasExistence){answer=node('p','','small muted');box.append(answer);paintAnswer();}
         else select(box,'「AI なの？」への答え方',aiQuestionChoices,persona.ai_question,v=>persona.ai_question=v);
         const options=Object.fromEntries(openStyleChoices(name).map(([v,l])=>[v,l])),legacy=!persona.open_style;
-        if(legacy)options.legacy='迎えた時に質問ごとに選んだとおり';
+        if(legacy)options.legacy='パートナーを迎えた時に質問ごとに選んだとおり';
         const e=select(box,'決めなかった場面',options,persona.open_style||'legacy',()=>{}),note=node('p','','small muted');
         e.dataset.transient='true';box.append(note);
-        const paint=()=>note.textContent=[openStyleChoices(name).find(([v])=>v===e.value)?.[2],legacy&&e.value==='hinted'?'迎えた時に「任せる」を選んだ場面にはヒントがありません。':''].filter(Boolean).join('');
+        const paint=()=>note.textContent=[openStyleChoices(name).find(([v])=>v===e.value)?.[2],legacy&&e.value==='hinted'?'パートナーを迎えた時に「任せる」を選んだ場面にはヒントがありません。':''].filter(Boolean).join('');
         paint();
         saveOnEdit(e,async v=>{
           const saved=await api('/api/persona',{...persona,open_style:v},'PUT');
@@ -58,7 +58,7 @@ export async function settingsShelves(parent,name,savedSettings){
     }
     if(active==='relationship'){
       if(partnerId&&cfg.days?.has_habits!==undefined)days=await daysSettings(body,name,{habitsParent:node('div')});
-      if(partnerId){const unanswered=await api(`/api/characters/${encodeURIComponent(partnerId)}/augment`);if(unanswered.questions.length){const q=card(body,'まだ答えていない質問');help(q,`迎えた時に答えなかった、${name}の性格や過去の場面についての質問です。答えると${name}の人となりに加わります。`);link(q,'追加の質問に答える',`/wizard?augment=${encodeURIComponent(partnerId)}`);}}
+      if(partnerId){const unanswered=await api(`/api/characters/${encodeURIComponent(partnerId)}/augment`);if(unanswered.questions.length){const q=card(body,'まだ答えていない質問');help(q,`${name}を迎えた時に答えなかった、性格や過去の場面についての質問です。答えると${name}の人となりに加わります。`);link(q,'追加の質問に答える',`/wizard?augment=${encodeURIComponent(partnerId)}`);}}
       const note=node('p','プライベートなことへの触れ方は、ノートの');const noteLink=node('a','「あなたのこと」');noteLink.href='#note/user';note.append(noteLink,document.createTextNode('で決められます。'));body.append(note);
     }
     if(active==='pace'){
@@ -93,7 +93,9 @@ export async function settingsShelves(parent,name,savedSettings){
     navigation.register(active,body,async()=>{for(const box of guarded)if(snap(box)!==baselines.get(box)&&await (box===days?.habits?box.saveHabits():box.save())===false)return false;},()=>JSON.stringify(guarded.map(box=>snap(box)!==baselines.get(box))));for(const box of guarded)box.onSaved=()=>baselines.set(box,box.dirty?'false':snap(box));
   }
   if(active==='look'){
-    const box=card(body,`${name}の見た目`),look=await api('/api/look'),faces=node('div',undefined,'settings-faces'),names={neutral:'ふつう',smile:'笑顔',shy:'照れ',surprised:'驚き',sad:'悲しい',troubled:'困った',thinking:'考え中',pout:'すねる'};box.append(faces);for(const slot of look.expressions||[]){const item=node('div');item.append(face(name,slot,[slot]),node('span',names[slot]||slot));faces.append(item);}link(box,'顔と表情を整える ›','/wizard?look=1');if(look.expressions?.length&&lookFieldsEmpty(look)){help(box,`AI はまだ${name}の見た目を知りません。`);link(box,'画像から見た目を書き起こす','/wizard?look=1&describe=1');}box.append(node('h4','扉絵'));if(look.cover){const img=node('img',undefined,'settings-cover');img.src=`/looks/${encodeURIComponent(partnerId)}/cover`;img.alt='扉絵';box.append(img);}else help(box,'まだありません');link(box,'扉絵を整える ›','/wizard?look=1&use=cover');help(box,'迎えた時と同じ手順で、一つずつ整えます。決めるまでは今の絵のままです。');await voiceQuickSettings(body,cfg,name);
+    const box=card(body,`${name}の見た目`),look=await api('/api/look'),faces=node('div',undefined,'settings-faces'),names={neutral:'ふつう',smile:'笑顔',shy:'照れ',surprised:'驚き',sad:'悲しい',troubled:'困った',thinking:'考え中',pout:'すねる'};
+    setLookVersion(partnerId,look.version);
+    box.append(faces);for(const slot of look.expressions||[]){const item=node('div');item.append(face(name,slot,[slot]),node('span',names[slot]||slot));faces.append(item);}link(box,'顔と表情を整える ›','/wizard?look=1');if(look.expressions?.length&&lookFieldsEmpty(look)){help(box,`AI はまだ${name}の見た目を知りません。`);link(box,'画像から見た目を書き起こす','/wizard?look=1&describe=1');}box.append(node('h4','扉絵'));if(look.cover){const img=node('img',undefined,'settings-cover');img.src=lookAsset('cover');img.alt='扉絵';box.append(img);}else help(box,'まだありません');link(box,'扉絵を整える ›','/wizard?look=1&use=cover');help(box,'最初と同じように、一つずつ整えます。決めるまでは今の絵のままです。');await voiceQuickSettings(body,cfg,name);
   }
   if(active==='screen'){
     const appearance=card(body,'画面の見た目'),theme=select(appearance,'外観',{system:'端末に合わせる',light:'生成りの紙（ライト）',dark:'夜更けのインク（ダーク）'},preference('theme','system'),()=>{});saveOnEdit(theme,v=>{remember('theme',v);applyTheme(v);});const colours=node('fieldset',undefined,'accent-choices');colours.append(node('legend','差し色'));appearance.append(colours);for(const [key,[label,colour,dark]]of Object.entries(accents)){const option=node('label',undefined,'choice'),radio=node('input'),swatch=node('span',undefined,'swatch');radio.type='radio';radio.name='accent';radio.value=key;radio.checked=document.documentElement.dataset.accent===key;swatch.style.setProperty('--swatch-light',colour);swatch.style.setProperty('--swatch-dark',dark);swatch.setAttribute('aria-hidden','true');option.append(radio,swatch,node('span',label));colours.append(option);}const accentInput=colours.querySelector('input'),saveAccent=saveOnEdit(accentInput,key=>{remember('accent',key);applyAccent(key);},{read:()=>colours.querySelector('input:checked').value});colours.append(accentInput.closest('label').querySelector('[role=status]'));colours.addEventListener('change',saveAccent);help(appearance,'外観と差し色は、この端末にだけ保存します。');

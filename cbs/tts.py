@@ -75,7 +75,7 @@ def write_voice(directory, voice):
 def design_voice(pipeline, directory, *, character=None, persist=True):
     character = character or pipeline.store.current_character(pipeline.character)
     context = {'summary': character.model.summary, 'world': character.world,
-               'expression': character.expression.model_dump(mode='json', by_alias=True)}
+               'expression': character.expression.model_dump(mode='json', by_alias=True, exclude={'communication'})}
     result = for_step(pipeline.client, 'voice_design', 'media').generate_json(pipeline.config.models.steward, read_prompt('voice_design'),
         [{'role': 'user', 'content': json.dumps(context, ensure_ascii=False)}], VoiceDesign)
     description = pipeline.client.sanitize_text(VoiceDesign.model_validate(result.parsed).description).strip()

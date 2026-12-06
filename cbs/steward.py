@@ -10,6 +10,7 @@ from typing import ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from cbs.aspects import ASPECT_FIELDS, CONTENT_LIMIT, AspectKind, aspect_texts
 from cbs.character import Signature, Status
 from cbs.runtime import read_prompt, character_prefix
 from cbs.store import now
@@ -49,10 +50,18 @@ class Update(StewardField):
     signature: NewSignature | None = None
 
 
+class AspectProposal(StewardField):
+    kind: AspectKind
+    content: str = Field(min_length=1, max_length=CONTENT_LIMIT)
+    episode_refs: list[str]
+    rationale: str
+
+
 class StewardOutput(StewardField):
     llm_role: ClassVar[str] = "steward"
     episodes: list[Episode] = Field(max_length=2)
     updates: list[Update]
+    aspect_proposals: list[AspectProposal] = Field(default_factory=list, max_length=1)
 
 
 _queues = {}
@@ -103,9 +112,11 @@ def apply_output(store, character, turn_id, output, input_context=None, llm_trac
     character_id = model.character_id
     domains = {d.id: d.model_dump(mode="json") for d in model.domains}
     signatures = {s.id: s.model_dump(mode="json") for s in model.signatures}
-    existing = {f"episode:{e['id']}": e for e in store.list_episodes(character_id)}
     application = {"episodes": [], "applied": [], "rejected": []}
     with store.connect() as connection:
+        if output.aspect_proposals:
+            connection.execute('BEGIN IMMEDIATE')
+        existing = {f"episode:{e['id']}": e for e in store.list_episodes(character_id)}
         turn = connection.execute("SELECT * FROM turns WHERE id=?", (turn_id,)).fetchone()
         session_id = turn["session_id"]
         conversation_id = turn["conversation_id"]
@@ -202,6 +213,21 @@ def apply_output(store, character, turn_id, output, input_context=None, llm_trac
                                      proposal.rationale, json.dumps(ids), now()))
             application["applied"].append({"version": row.lastrowid, "proposal": data, **change})
             (domains if collection == "domains" else signatures)[target_id] = {**(before or {}), **after}
+        for proposal in output.aspect_proposals:
+            data = proposal.model_dump(mode='json')
+            evidence = [refs[ref] for ref in dict.fromkeys(proposal.episode_refs) if ref in refs]
+            conversations = {e['conversation_id'] for e in evidence if e['conversation_id'] is not None}
+            if len(evidence) != len(set(proposal.episode_refs)) or len(conversations) < 2:
+                application['rejected'].append({'proposal': data, 'reason': 'aspect requires saved episodes from 2 conversations'})
+                continue
+            try:
+                aspect_id = store._add_aspect(connection, character_id, proposal.kind, proposal.content,
+                                              origin='conversation', source_turn=turn_id,
+                                              evidence=dict.fromkeys(f"episode:{e['id']}" for e in evidence))
+            except ValueError as error:
+                application['rejected'].append({'proposal': data, 'reason': str(error)})
+            else:
+                application['applied'].append({'proposal': data, 'aspect_id': aspect_id})
         _save_run(connection, turn_id, input_context or {}, output.model_dump(mode="json"), application, llm_trace or {})
     return application
 
@@ -235,6 +261,10 @@ def steward_input(store, character, turn_id, judge, config):
                "pre_judge": judge.model_dump(mode="json")}
     from cbs.memory import timed_turn
     context["turn"] = timed_turn({k: turn[k] for k in ("id", "created_at", "assistant_at", "user_text", "assistant_text")})
+    active, deleted, deleted_count = store.aspect_context(model.character_id)
+    texts = aspect_texts(active)
+    context.update(texts, deleted_aspects=deleted,
+                   aspect_counts={**{kind: len(texts[field]) for kind, field in ASPECT_FIELDS.items()}, 'deleted': deleted_count})
     return context
 
 

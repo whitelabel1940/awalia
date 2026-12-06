@@ -148,6 +148,8 @@ ul.list li{padding-left:12px;border-left:2px solid var(--line);font-size:var(--t
 .note-entry:first-of-type{border-top:0;padding-top:4px}
 .note-entry h3{margin:0;font-family:var(--serif);font-size:var(--type-body);font-weight:600;color:var(--fg);letter-spacing:.02em}
 .note-entry p{margin:0}
+.note-aspects-group{border-top:1px solid var(--hi,var(--line));padding-top:12px}
+.note-aspects-group h4{margin:0;font-family:var(--serif);font-size:var(--type-body)}
 .note-entry .impression{font-family:var(--serif);color:var(--muted)}
 
 /* M9d: one footer layout at every wizard step. */
@@ -445,7 +447,7 @@ body.onboarding .row>.btn{flex:0 1 auto}
 .dock{border-top:0}.dock .in{max-width:680px;border:1px solid var(--line);border-radius:22px;background:var(--surface);padding:7px;gap:4px;align-items:flex-end}
 .dock textarea{border:0;border-radius:0;padding:8px 4px;background:transparent;font-size:var(--type-body);line-height:var(--leading-body);resize:none;min-height:0;max-height:none;overflow-y:auto}
 .dock .status,.dock .photo-previews,.dock>.error{max-width:680px}.dock #send-status{text-align:right}.dock #send{border-radius:50%}
-@media(max-width:767px){.chat-col{padding-top:0}.chat-band{padding:12px 0}.dock .in{gap:2px}.dock .icon-button{width:36px;height:36px}.dock #send-status{display:none}}
+@media(max-width:767px){.app:has(.chat-col){padding-bottom:0}.chat-col{padding-top:0;padding-bottom:calc(66px + var(--composer-space,100px) + env(safe-area-inset-bottom))}.chat-band{padding:12px 0}.dock .in{gap:2px}.dock .icon-button{width:36px;height:36px}.dock #send-status{display:none}.app:has(#composer:focus-within) .nav{display:none}.app:has(#composer:focus-within) .dock{bottom:0;padding-bottom:calc(10px + env(safe-area-inset-bottom))}.app:has(#composer:focus-within) .chat-col{padding-bottom:calc(var(--composer-space,100px) + env(safe-area-inset-bottom))}}
 @media(pointer:coarse){.dock #send-status{display:none}}
 
 /* UV4: chapter navigation, review rows and shared import controls. */
@@ -554,4 +556,4 @@ body.onboarding .onboarding-unframed{background:transparent;border:0;box-shadow:
 .device.phone .head:has(.news-mobile){padding-right:72px}
 
 .news-mobile{position:relative}.news-mobile .badge{position:absolute;top:-4px;right:-4px;margin:0;min-width:18px;text-align:center}
-.update-actions{gap:16px;margin-top:4px}
+.update-actions{gap:16px;margin-top:4px}.update-actions:has(.primary)>a{font-size:var(--type-note);color:var(--muted)}.update-actions:has(.primary)>a:hover{color:var(--accent)}

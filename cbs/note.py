@@ -385,6 +385,7 @@ def is_new(value):
 
 
 def public_note(pipeline):
+    from cbs.aspects import ASPECT_FIELDS, ASPECT_LIMITS
     from cbs.web.knowing_api import knowing_note
     store, cid = pipeline.store, pipeline.config.character.id
     show_monologue = pipeline.config.inner.show_monologue
@@ -403,13 +404,18 @@ def public_note(pipeline):
     from cbs.note_scenes import read_note
     forming, traits = read_note(store, pipeline.character)
     weeks = activity_weeks(store, cid)
+    aspects = {field: [] for field in ASPECT_FIELDS.values()}
+    for item in store.list_aspects(cid):
+        aspects[ASPECT_FIELDS[item['kind']]].append({k: item[k] for k in ('id', 'kind', 'content', 'origin')})
     return {'nearby_days': nearby, "name": pipeline.character.model.display_name, 'knowing': knowing_note(pipeline),
+        'aspects': {**aspects, 'limits': ASPECT_LIMITS},
         'life_details': [{k: d[k] for k in ('id', 'content', 'provenance')} for d in store.life_details(cid)],
         **note_header(store, cid),
         'diaries': diaries(store, cid),
         'self_forming': forming, 'self_traits': traits,
         "today_haru": monologue['text'] if monologue else None,
         "now_summary": (store.now_summary(cid) or {}).get("summary"),
+        "status_line": store.current_status_line(cid, max_hours=pipeline.config.inner.status_line_hours),
         "interests": [{"topic": i["topic"], "kind": i["kind"], "detail": i["detail"], "new": is_new(i["first_seen"])}
             for i in store.list_interests(cid) if i["status"] == "established"],
         "activity_weeks": weeks,

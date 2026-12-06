@@ -3,13 +3,17 @@ from cbs.storage import dump_trace
 import json
 from typing import ClassVar, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from cbs import clock
+from cbs.aspects import aspect_texts
+from cbs.autonomy_store import bounded_threads, thread_prompt_view
+from cbs.situation import public_situation
 
 LEVELS = {'energy': ('低い', 'ふつう', '高い'), 'social': ('低い', 'ふつう', '高い'),
           'concern': ('なし', '少し', '強い')}
 BASELINE = {'energy': 'ふつう', 'social': 'ふつう', 'concern': 'なし'}
+RELATIONSHIP_DOMAIN_IDS = {f'R{i:02d}' for i in range(1, 11)}
 Direction = Literal['気にかける', '伝えたい', '自分のことを話したい', '思い出を話したい', '黙ってそばにいたい', '知りたい', '約束']
 
 
@@ -46,6 +50,27 @@ class InnerUpdate(InnerField):
     feeling: Feeling
     wants: list[Want] = Field(default_factory=list, max_length=5)
     current_expression: Literal['neutral', 'smile', 'shy', 'surprised', 'sad', 'troubled', 'thinking', 'pout', 'unchanged'] = 'unchanged'
+    status_line: str | None = Field(default=None, max_length=40)
+
+    @field_validator('status_line', mode='before')
+    @classmethod
+    def one_line(cls, value):
+        return (' '.join(value.split()) or None) if isinstance(value, str) else value
+
+
+def relationship_domains_summary(model):
+    summary = []
+    for domain in model.domains:
+        if domain.id not in RELATIONSHIP_DOMAIN_IDS or domain.status == 'open':
+            continue
+        learned = [{'text': item['text'][:200]} for item in reversed(getattr(domain, 'learned', None) or [])
+                   if isinstance(item, dict) and item.get('text')][:2]
+        if not (domain.known or learned):
+            continue
+        summary.append({'id': domain.id, 'label': domain.label[:80], 'status': domain.status,
+                        'known': domain.known[:200] if domain.known is not None else None,
+                        'learned': learned})
+    return summary
 
 
 def recent_monologues(store, cid):
@@ -55,13 +80,16 @@ def recent_monologues(store, cid):
     return [{'time': clock.stamp(row['created_at']), 'text': row['text'][:200]} for row in rows]
 
 
-def update_inner(pipeline, trigger_ref, event, *, retroactive=False):
+def update_inner(pipeline, trigger_ref, event, *, retroactive=False, activity_snapshot=None, activity_kind='inner_life'):
     """Called on the per-DB queue. Each source event is applied atomically at most once."""
     if getattr(pipeline.store, 'costs', None) and pipeline.store.costs.paused():
         return
     store, cid, trace, run_id = pipeline.store, pipeline.config.character.id, {}, None
+    situation_cfg = pipeline.config.situation
     try:
-        with store.connect() as db:
+        with store.autonomy_transaction() as db:
+            if activity_snapshot and not activity_snapshot.permits(store.activity_state(db, cid, situation_cfg), activity_kind):
+                return
             # Only a fully committed update is terminal. A process can stop
             # between the durable running marker and its atomic application.
             db.execute("DELETE FROM inner_update_runs WHERE character_id=? AND trigger_ref=? AND status='running'", (cid, trigger_ref))
@@ -76,18 +104,28 @@ def update_inner(pipeline, trigger_ref, event, *, retroactive=False):
         from cbs.sharing import ShareChoice, share_candidates
         shares = share_candidates(pipeline, json.dumps(event, ensure_ascii=False))
         threads = list({t['ref']: t for t in [*threads, *shares]}.values())
-        context = {'now': clock.iso(), 'feeling': store.current_feeling(cid), 'wants': threads,
-                   'share_candidates': shares,
+        context = {'now': clock.iso(), 'feeling': store.current_feeling(cid),
+                   'wants': bounded_threads(threads, keep_refs={s['ref'] for s in shares}),
+                   'share_candidates': [thread_prompt_view(s) for s in shares],
                    'trigger_ref': trigger_ref, 'event': event, 'character_summary': model.summary,
+                   'relationship_domains': relationship_domains_summary(model),
+                   'beliefs': aspect_texts(store.list_aspects(cid))['beliefs'],
                    'signatures': [s.model_dump(mode='json') for s in model.signatures],
                    'demeanor': pipeline.store.current_character(pipeline.character).expression.model_dump(mode='json').get('demeanor', {}),
                    'private_facts_policy': store.private_context(cid)}
+        context['current_situation'] = public_situation(store.current_situation(cid, situation_cfg))
         context['current_expression'] = store.resident_expression(
             cid, pipeline.config.autonomy.resident_expression_neutral_minutes)['expression']
+        context['current_status_line'] = store.current_status_line(cid, max_hours=pipeline.config.inner.status_line_hours)
         # Order inner choices by decision start, rather than slow completion time.
         expression_at = context['now']
         output, state_trace = ask(pipeline, 'inner_update', InnerUpdate, context)
         trace['inner'] = state_trace
+        from cbs.pipeline import INTERNAL_MARKERS
+        status_line = output.status_line
+        if status_line and INTERNAL_MARKERS.search(status_line):
+            trace.setdefault('warnings', []).append('ひとことステータスに内部識別子が含まれていたため除外しました。')
+            status_line = None
         from cbs.voice_text import Monologue, voice_call
         monologue = voice_call(pipeline, 'note_monologue', Monologue,
                               {'event': event, 'feeling': output.feeling.model_dump(mode='json'),
@@ -95,12 +133,17 @@ def update_inner(pipeline, trigger_ref, event, *, retroactive=False):
                               lambda e: [e.text], purpose='autonomy', trace=trace)
         available = {t['ref']: t for t in threads}
         allowed_triggers = {trigger_ref} | {t['trigger_ref'] for t in threads if t['trigger_ref']} | {t['source_ref'] for t in threads}
-        with store.connect() as db:
-            db.execute('INSERT INTO inner_states (character_id,created_at,sentence,levels_json,trigger_ref,origin,current_expression,expression_at) '
-                'VALUES (?,?,?,?,?,?,?,?)',
+        with store.autonomy_transaction() as db:
+            if activity_snapshot and not activity_snapshot.permits(store.activity_state(db, cid, situation_cfg), activity_kind):
+                db.execute("DELETE FROM inner_update_runs WHERE id=?", (run_id,))
+                return
+            db.execute('INSERT INTO inner_states '
+                '(character_id,created_at,sentence,levels_json,trigger_ref,origin,current_expression,expression_at,status_line) '
+                'VALUES (?,?,?,?,?,?,?,?,?)',
                 (cid, clock.iso(), output.feeling.sentence, output.feeling.levels.model_dump_json(), trigger_ref,
                  'retroactive' if retroactive else 'llm',
-                 None if output.current_expression == 'unchanged' else output.current_expression, expression_at))
+                 None if output.current_expression == 'unchanged' else output.current_expression, expression_at,
+                 None if retroactive else status_line))
             for n, want in enumerate(output.wants):
                 if want.operation == 'skip':
                     continue
@@ -161,11 +204,12 @@ def update_inner(pipeline, trigger_ref, event, *, retroactive=False):
                 pass  # A failed diagnostic write must not propagate into a conversation/activity.
 
 
-def update_long_gap(pipeline):
+def update_long_gap(pipeline, *, activity_snapshot=None):
     previous = pipeline.store.previous_utterance(pipeline.config.character.id)
     if previous and (clock.now() - clock.parse(previous)).total_seconds() >= pipeline.config.inner.long_gap_hours * 3600:
         update_inner(pipeline, f'gap:{previous}:{clock.today().isoformat()}',
-                     {'kind': 'gap', 'previous_utterance': previous, 'elapsed': clock.gap(previous)})
+                     {'kind': 'gap', 'previous_utterance': previous, 'elapsed': clock.gap(previous)},
+                     activity_snapshot=activity_snapshot)
 
 
 def inspector_inner(pipeline):

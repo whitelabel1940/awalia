@@ -8,7 +8,7 @@ from time import perf_counter
 import httpx
 
 from cbs.llm.errors import provider_error
-from cbs.llm import LLMError, LLMResult, image_messages, sanitize_content
+from cbs.llm import LLMError, LLMResult, cached_content, image_messages
 from cbs.llm.openai_client import openrouter_sources
 
 
@@ -65,7 +65,8 @@ class AnthropicLLMClient:
 
     def _request(self, model, system, messages, schema=None, grounded=False, include_domains=None):
         body = {'model': model, 'system': self.sanitize_text(system),
-                'messages': [{'role': m['role'], 'content': anthropic_content(sanitize_content(self, m['content']))} for m in messages],
+                'messages': [{'role': m['role'], 'content': anthropic_content(cached_content(self, m, enable_cache=True))}
+                             for m in messages],
                 'max_tokens': 4096 if schema or grounded else 1536}
         if schema:
             body['output_config'] = {'format': {'type': 'json_schema', 'schema': output_schema(schema)}}
@@ -77,6 +78,11 @@ class AnthropicLLMClient:
                 tool['allowed_domains'] = include_domains
             body['tools'] = [tool]
         trace = {k: v for k, v in body.items() if k != 'output_config'}
+        trace['messages'] = [
+            {'role': m['role'], 'content': anthropic_content(cached_content(self, m, enable_cache=False))}
+            if 'cache_parts' in m else sent
+            for m, sent in zip(messages, body['messages'])
+        ]
         trace.update(provider='anthropic', api='messages', schema=schema.__name__ if schema else None)
         return body, trace
 

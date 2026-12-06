@@ -6,7 +6,7 @@ import {modelRoleFields} from './model-role.js';
 import {daysSettings} from './days.js';
 import {requestSettings} from './requests.js';
 import {costSettings} from './costs.js';
-import {api, failureText, node, field, select, action, card, shell, confirmDialog, partnerId, selectPartner, displayDefaults} from './ui.js';
+import {api, failureText, node, field, select, action, card, shell, confirmDialog, partnerId, selectPartner, setLookVersion, displayDefaults} from './ui.js';
 import {applyTheme, applyAccent, accents, preference, remember} from './theme.js';
 import {newLook, saveLook, lookSnapshot} from './look-editor.js';
 import {onboardingFinishing} from './onboarding-finishing.js';
@@ -68,7 +68,7 @@ export async function settingsScreen(parent, name, {setup=false}={}) {
   const editCover=node('a','扉絵を整える','btn');editCover.href='/wizard?look=1&use=cover';cover.append(editCover);partner.append(cover);
   const persona=!setup&&partnerId?await api('/api/persona'):null;
   const requests=!setup&&partnerId?await requestSettings(page('requests'),name,{extra:box=>{if(persona)select(box,'「AI なの？」への答え方',aiQuestionChoices,persona.ai_question,v=>persona.ai_question=v);},afterSave:async()=>{if(persona)await api('/api/persona',persona,'PUT');}}):null;
-  if(!setup&&partnerId){const unanswered=await api(`/api/characters/${encodeURIComponent(partnerId)}/augment`);if(unanswered.questions.length){const questions=card(page('requests'),`${name}について、まだ答えていない質問`);questions.append(node('p',`迎えた時に答えなかった、${name}の性格や過去の場面についての質問です。答えると${name}の人となりに加わります。`,'small muted'));const augment=node('a','追加の質問に答える','btn');augment.href=`/wizard?augment=${encodeURIComponent(partnerId)}`;questions.append(augment);}}
+  if(!setup&&partnerId){const unanswered=await api(`/api/characters/${encodeURIComponent(partnerId)}/augment`);if(unanswered.questions.length){const questions=card(page('requests'),`${name}について、まだ答えていない質問`);questions.append(node('p',`${name}を迎えた時に答えなかった、性格や過去の場面についての質問です。答えると${name}の人となりに加わります。`,'small muted'));const augment=node('a','追加の質問に答える','btn');augment.href=`/wizard?augment=${encodeURIComponent(partnerId)}`;questions.append(augment);}}
   const days=!setup&&partnerId&&cfg.days?.has_habits!==undefined?await daysSettings(page('days'),name):null;
   const pace=card(page('pace'),`${name||'あなたのパートナー'}の過ごし方`);
   const saveVoice=!setup&&partnerId&&cfg.tts?await voiceSettings(page('look'),draft,{pageSave:true}):null;
@@ -244,7 +244,7 @@ export async function settingsScreen(parent, name, {setup=false}={}) {
   toggle.onchange=()=>{devLink.hidden=!toggle.checked;};
   const save=node('button',setup?'つながるか確かめて進む':'AI の設定を保存','btn primary');save.type=setup?'submit':'button';if(setup)form.append(save);else panels.ai.append(save);
   const saved=node('p','','status');saved.setAttribute('role','status');panels.ai.append(saved);
-  if(!partnerId&&!setup&&cfg.connection_verified){const welcome=node('a','あなたのパートナーを迎える手順へ','btn');welcome.href='/wizard';form.append(welcome);}
+  if(!partnerId&&!setup&&cfg.connection_verified){const welcome=node('a','パートナーを迎える','btn');welcome.href='/wizard';form.append(welcome);}
   async function verify(){
     save.disabled=true;form.inert=true;saved.textContent='選んだ AI につながるか確かめています…';
     try{await api('/api/settings/connection',{});saved.textContent='つながりました。';location.reload();}
@@ -303,7 +303,8 @@ export async function settingsScreen(parent, name, {setup=false}={}) {
   if(setup&&cfg.ai_ready)await verify();
 }
 export async function editLook(parent) {
-  const state=newLook(await api('/api/look')),params=new URLSearchParams(location.search);
+  const meta=await api('/api/look'),state=newLook(meta),params=new URLSearchParams(location.search);
+  setLookVersion(partnerId,meta.version);
   const partner=(await api('/api/partner')).partner;
   const navigation=settingsNavigation();let saving=false,clean=()=>{};
   const save=async()=>{if(saving||state.pending)return false;saving=true;try{await saveLook(state);clean();return true;}finally{saving=false;}};

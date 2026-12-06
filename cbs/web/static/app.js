@@ -373,6 +373,22 @@ async function loadActivity() {
   const data = await api("/api/activity");
   const panel = $("activity-panel");
   panel.replaceChildren(element("h2", "Activity"), element("p", `${data.budget.day} · 調べ物 残り${data.budget.research_remaining} · 活動 残り${data.budget.activities_remaining}/${data.budget.activities_daily_max} · 放置時の一言 残り${data.budget.idle_remaining}/${data.budget.idle_daily_max}`, "metrics"));
+  const situation = $('situation-template').content.cloneNode(true);
+  const current = situation.querySelector('[data-situation-current]');
+  const recent = situation.querySelector('[data-situation-history]');
+  const clear = situation.querySelector('button');
+  function showSituation({current_situation, situations}) {
+    current.textContent = current_situation ? JSON.stringify(current_situation, null, 2) : '現在状態はありません。';
+    recent.textContent = situations?.length ? JSON.stringify(situations, null, 2) : '状態の履歴はありません。';
+    clear.disabled = !current_situation;
+  }
+  showSituation(data);
+  clear.onclick = async () => {
+    clear.disabled = true;
+    try { showSituation(await api('/api/dev/situation/clear', {method:'POST'})); }
+    catch (error) { clear.disabled = false; showError(error); }
+  };
+  panel.append(situation);
   panel.append(element('pre', JSON.stringify(data.budget.tools, null, 2)));
   panel.append(element("h3", "気にかけていること"));
   for (const t of data.threads) {
