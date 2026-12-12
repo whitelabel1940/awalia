@@ -3,7 +3,7 @@ import {createRequire} from 'node:module';
 import {readFileSync} from 'node:fs';
 const previewText=JSON.parse(readFileSync(new URL('../cbs/web/static/voice-preview.json',import.meta.url),'utf8')).text;
 const require=createRequire(import.meta.url),{JSDOM}=require('../.tmp/m9b_dom/node_modules/jsdom');
-const dom=new JSDOM('<div id="error" hidden></div><main id="screen"></main>',{url:'https://unit.invalid/?character=fixture'});
+const dom=new JSDOM('<div id="error" hidden></div><main id="screen"></main>',{url:'http://localhost/?character=fixture'});
 for(const key of ['window','document','location','localStorage'])globalThis[key]=dom.window[key];
 const calls=[],sounds=[],revoked=[];
 let rejectPlay=false,failAudio=false,streaming=false;

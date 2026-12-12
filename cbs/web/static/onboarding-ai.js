@@ -6,6 +6,7 @@ import {sequence,explanation,chapters,choiceCards,onboardingChrome,notice,partne
 import {modelRoleFields} from './model-role.js';
 import {embeddingDownload} from './embedding-download.js';
 import {onboardingDiagram} from './onboarding-diagrams.js';
+import {simpleDecisionDefault} from './setting-choices.js';
 
 export const roleNames={actor:'会話',judge:'返事の確認',decision:'場面の読み取り',steward:'記憶の整理',embedding:'記憶の検索',research:'調べもの',vision:'画像の読み取り'};
 const providerDescriptions={
@@ -40,7 +41,9 @@ export async function onboardingAI(parent,{partnerOnly=false,first=!partnerOnly,
   let stopLogin,oauthReady=cfg.keys.openrouter==='set',downloadReady=false;
   let simple=cfg.llm.mode==='simple',downloads,flow,needsAI=repair||!cfg.ai_ready||!cfg.connection_verified;
   const preset=id=>cfg.advanced_presets.find(p=>p.id===id)?.models;
-  const choosePreset=id=>{draft.models={...(preset(id)||cfg.models)};if(id==='mixed')draft.simple={actor:draft.models.actor,judge:draft.models.judge};};
+  const choosePreset=id=>{draft.models={...(preset(id)||cfg.models)};if(id==='mixed'){
+    draft.simple={actor:draft.models.actor,judge:draft.models.judge,decision:draft.simple.decision??simpleDecisionDefault};
+  }};
   const descriptions={oauth:'OpenRouter の画面で許可するだけ。キーのコピーは要りません。',key:'各社のサイトで発行したキーを貼り付けます。',mixed:'会話と返事の確認に、それぞれ向いた AI を使います。',openai:'OpenAI のキーでまとめて使います。',gemini:'Gemini のキーでまとめて使います。',claude:'Claude とローカルの記憶検索を使います。',custom:'役割ごとに使うサービスとモデルを選びます。',router:'ひとつのキーで複数の AI を使います。',direct:'それぞれのサービスに直接つなぎます。'};
   function choice(body,title,options,key){choiceCards(body,title,options.map(([v,l])=>[v,l,descriptions[v]]),draft[key],v=>draft[key]=v);}
   let decisionBox;
@@ -89,6 +92,7 @@ export async function onboardingAI(parent,{partnerOnly=false,first=!partnerOnly,
       body.append(node('h2','OpenRouter と連携する'),node('p','先に OpenRouter のアカウントと少額クレジットを用意してから、下のボタンを押してください。'));
       body.append(onboardingDiagram('oauth-steps'));
       const credits=node('p',undefined,'small muted'),link=node('a','アカウント作成・クレジットの購入（OpenRouter）');link.href='https://openrouter.ai/settings/credits';link.target='_blank';link.rel='noopener noreferrer';credits.append(link);body.append(credits);
+      body.append(node('p','OpenRouter は事前チャージ式で、自動チャージを使わなければ追加の引き落としはありません。まずは 5 ドルほどのクレジットでお試しいただけます。','small muted'));
     },enter:({body,setReady})=>{stopLogin?.();setReady(oauthReady);let status;
       const login=action(body,'OpenRouter と連携する',async()=>{try{simple=true;choosePreset('mixed');if(!settingsEntry)await api('/api/settings',{llm:{mode:'simple'},simple:{actor:preset('mixed').actor,judge:preset('mixed').judge}},'PUT');stopLogin?.();stopLogin=await openRouterLogin(body,updated=>{cfg=updated;oauthReady=true;login.disabled=true;status.update('連携できました。');setReady(true);},()=>{status.update('ブラウザでの連携を待っています… うまくいかない時や、ブラウザの画面を閉じた時は、もう一度押せます。','waiting');},error=>status.update(error.message,'error'));}catch(error){status.update(error.message,'error');}});const connect=login.onclick;login.onclick=async()=>{await connect();login.disabled=oauthReady;};login.disabled=oauthReady;status=notice(body,oauthReady?'連携できました。':'');
     },next:async()=>{stopLogin?.();if(!simple){simple=true;choosePreset('mixed');if(!settingsEntry)await save();}return settingsEntry?'entry-summary':'zdr';}},
@@ -129,7 +133,10 @@ export async function onboardingAI(parent,{partnerOnly=false,first=!partnerOnly,
       body.append(node('h2','今の AI のつなぎ方'));const list=node('div',undefined,'onboarding-summary');body.append(list);
       const row=(title,value,id)=>summaryRow(list,title,value,()=>{if(id==='entry-custom'){simple=false;draft.method='key';draft.combination='custom';}return flow.go(id);});
       row('設定のしかた',draft.method==='oauth'?'かんたん':'キー','method');row('AI の組み合わせ',draft.combination==='custom'?'カスタム（役ごとに指定）':({mixed:'おすすめの組み合わせ',openai:'OpenAI だけ',gemini:'Gemini だけ',claude:'Claude だけ',recommended_direct:'おすすめの組み合わせ'})[draft.combination]||draft.combination,'combination');
-      row('会話のモデル',modelLabel(draft.models.actor,cfg),'entry-actor');row('場面の読み取り',modelLabel(draft.models.decision,cfg,'decision'),'entry-custom');row('会話を保存しない提供元',draft.zdr?'保存しない提供元だけ':'限定しない','zdr');
+      row('会話のモデル',modelLabel(draft.models.actor,cfg),'entry-actor');
+      if(simple)summaryRow(list,'場面の読み取り',modelLabel(draft.simple.decision??simpleDecisionDefault,cfg,'decision'));
+      else row('場面の読み取り',modelLabel(draft.models.decision,cfg,'decision'),'entry-custom');
+      row('会話を保存しない提供元',draft.zdr?'保存しない提供元だけ':'限定しない','zdr');
       if(draft.method==='key')row('使うサービスのキー',requiredProviders(draft.models,settingsEntry).map(p=>`${({openrouter:'OpenRouter',openai:'OpenAI',gemini:'Gemini',anthropic:'Claude'})[p]||p}: ${draft.keys[p]||cfg.keys[p]==='set'?'設定済み':'未設定'}`).join(' / '),'keys');
       else summaryRow(list,'OpenRouter',oauthReady?'つながっています':'未設定',()=>{oauthReady=false;return flow.go('oauth');},'つなぎ直す');
     },enter:({body,setReady})=>{body.nextElementSibling.querySelector('button').textContent='設定に戻る';setReady(JSON.stringify(draft)!==initial);},next:async()=>{

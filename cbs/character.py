@@ -108,6 +108,7 @@ class SecretDefinition(BaseModel):
     life_ref: str
     about: str
     constraints: list[str] = Field(default_factory=list)
+    weight: Literal["light", "normal", "deep"] = "normal"
 
 
 class RevealDefinition(BaseModel):

@@ -467,6 +467,18 @@ class AutonomyStore:
                 (character_id, first, clock.iso(), *((limit,) if limit is not None else ()))).fetchall()
         return [{**dict(r), 'ref': f"activity:{r['id']}"} for r in rows]
 
+    def recent_life_events(self, character_id, kind, *, limit, summary_limit, since=None):
+        with self.connect() as db:
+            rows = db.execute(
+                "SELECT created_at, topic, summary FROM activities WHERE character_id=? AND kind=? "
+                "AND status='completed' AND julianday(created_at)<=julianday(?) "
+                + (f"AND {clock.sql_day('created_at')}>=? " if since is not None else '')
+                + "ORDER BY julianday(created_at) DESC, id DESC LIMIT ?",
+                (character_id, kind, clock.iso(), *((since,) if since is not None else ()), limit),
+            ).fetchall()
+        return [{'time': clock.stamp(row['created_at']), 'topic': (row['topic'] or '')[:120],
+                 'summary': (row['summary'] or '')[:summary_limit]} for row in rows]
+
     def life_details(self, character_id, limit=None):
         rows = [r for r in reversed(self.list_canon(character_id))
                 if r['provenance'] in ('daily_life_foundation', 'daily_life')]

@@ -35,6 +35,7 @@ class MessageInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     content: str = Field(default="", max_length=20_000)
     photos: list[str] = Field(default_factory=list, max_length=12)
+    request_id: str | None = Field(default=None, max_length=64)
 
 
 class DiaryCommentInput(BaseModel):
@@ -308,8 +309,12 @@ def create_app(pipeline=None, *, character_id=None, db_path=None, characters_roo
                 raise KeyError(session_id)
             turns = pipeline.store.history(session_id)
             from cbs.photos import display_text
+            notices = set()
             with pipeline.store.connect() as db:
-                notices = {r[0] for r in db.execute('SELECT source_turn FROM forming_notices WHERE character_id=?', (pipeline.config.character.id,))}
+                if pipeline.config.early.notify:
+                    notices = {r[0] for r in db.execute(
+                        'SELECT n.source_turn FROM forming_notices n JOIN turns t ON t.id=n.source_turn '
+                        'WHERE n.character_id=? AND t.session_id=?', (pipeline.config.character.id, session_id))}
                 photos = {}
                 for row in db.execute('SELECT p.source_turn,p.id,p.description,p.width,p.height FROM photos p JOIN turns t ON t.id=p.source_turn WHERE t.session_id=? ORDER BY p.rowid', (session_id,)):
                     item = dict(row)
@@ -318,7 +323,12 @@ def create_app(pipeline=None, *, character_id=None, db_path=None, characters_roo
                       'user_text': display_text(t['user_text'], photos.get(t['id'], []))} for t in turns]
             day_notices = pipeline.store.day_notices(pipeline.config.character.id)
             request_notices = pipeline.store.request_notices(pipeline.config.character.id)
-            return [{**t, 'day_notices': day_notices.get(t['id'], []), 'request_notices': request_notices.get(t['id'], []), 'self_forming': pipeline.config.early.notify and t['id'] in notices} for t in turns]
+            targets = {}
+            if notices:
+                from cbs.note_scenes import forming_notice_targets
+                targets = forming_notice_targets(pipeline.store, pipeline.character, notices)
+            return [{**t, 'day_notices': day_notices.get(t['id'], []), 'request_notices': request_notices.get(t['id'], []),
+                     'self_forming': t['id'] in notices, 'self_forming_target': targets.get(t['id'])} for t in turns]
         except KeyError:
             raise HTTPException(404, "セッションがありません。") from None
 

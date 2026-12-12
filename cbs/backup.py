@@ -21,7 +21,7 @@ import zipfile
 from cbs.shutdown import UpkeepStopped
 from cbs import clock
 
-SCHEMA_VERSION = 11  # CS1 current situation and autonomy deferral.
+SCHEMA_VERSION = 12  # MS1 conversation memory impressions.
 FORMAT_VERSION = 1
 MAGIC = b'AWALIA-BK1\x00'
 OWNER = 'awalia-bk1'

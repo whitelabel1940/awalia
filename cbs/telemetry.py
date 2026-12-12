@@ -30,7 +30,7 @@ ONBOARDING_STEPS = frozenset(ONBOARDING_ORDER)
 STAGES = frozenset('reading questions building validation review saving'.split())
 WHERE = frozenset('reply bootstrap import backup voice autonomy server'.split())
 PROVIDERS = frozenset('gemini openai anthropic openrouter local'.split())
-ROLES = ('actor', 'judge', 'steward', 'embedding', 'research', 'vision', 'stt')
+ROLES = ('actor', 'decision', 'judge', 'steward', 'embedding', 'research', 'vision', 'stt')
 
 
 def explanation():
@@ -55,6 +55,15 @@ def record_error(store, where, error, stage=None):
             telemetry.error(where, error, stage)
         except (OSError, ValueError, KeyError, TypeError):
             pass
+
+
+def record_first_reply(store):
+    telemetry = getattr(store, 'telemetry', None)
+    if telemetry is not None:
+        try:
+            telemetry.first_reply_completed()
+        except Exception:
+            pass  # Usage recording must never interrupt a saved reply.
 
 
 class Telemetry:
@@ -132,7 +141,8 @@ class Telemetry:
                 return
             state = self._read('state.json', {})
             today = clock.now().date()
-            state = {k: v for k, v in state.items() if v >= (today - timedelta(days=30)).isoformat()}
+            cutoff = (today - timedelta(days=30)).isoformat()
+            state = {k: v for k, v in state.items() if k.startswith('once:') or v >= cutoff}
             if unique and unique in state:
                 return
             event = {'event': name, 'timestamp': clock.iso(),
@@ -145,17 +155,35 @@ class Telemetry:
                 state[unique] = today.isoformat()
                 self._write('state.json', state)
 
+    def first_reply_completed(self):
+        key = 'once:first_reply_completed'
+        with self.lock:
+            if not self.active():
+                return
+            state = self._read('state.json', {})
+            if key in state:
+                return
+            with self.store.connect() as db:
+                count = db.execute("SELECT COUNT(*) FROM turns WHERE kind='conversation' "
+                                   "AND user_text<>'' AND status='completed'").fetchone()[0]
+            if count == 1:
+                self._event('first_reply_completed', {}, key)
+            elif count >= 2:
+                state[key] = clock.now().date().isoformat()
+                self._write('state.json', state)
+
     def app_started(self):
         if not self.active():
             return
+        cfg = self.config
         ai = {}
         for role in ROLES:
-            value = getattr(self.config.models, role)
+            value = getattr(cfg.models, role)
             if not value:
                 continue
             provider, sep, model = value.partition('/')
-            if not sep or provider not in {*self.config.llm.providers, self.config.llm.provider, 'gemini', 'local'}:
-                provider, model = self.config.llm.provider, value
+            if not sep or provider not in {*cfg.llm.providers, cfg.llm.provider, 'gemini', 'local'}:
+                provider, model = cfg.llm.provider, value
             provider = provider if provider in PROVIDERS else 'other'
             model = self._safe(model, r'[A-Za-z0-9._:/-]{1,80}')
             ai[role] = f'{provider}/{model}'

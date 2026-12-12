@@ -10,7 +10,7 @@ if(!mode){for(const name of ['look_editor','settings','augment','chat','first','
 const require=createRequire(import.meta.url),{JSDOM}=require('../.tmp/m9b_dom/node_modules/jsdom');
 const isWizard=['im_welcome','fb2','fb2_compatible','fb2_cleared','fb1','wizard','augment','profile','sections','failure','layout','conflicts','confirmation','progress','k2_wizard','k2_resume','k2_connection_fail'].includes(mode);
 const html=readFileSync(new URL(`../cbs/web/static/${mode==='m8c_inner'?'dev':isWizard?'wizard':'index'}.html`,import.meta.url),'utf8');
-const dom=new JSDOM(html,{url:`https://unit.invalid/${isWizard?'wizard':''}${mode==='augment'?'?augment=test_partner':''}`,runScripts:'outside-only'});
+const dom=new JSDOM(html,{url:`http://localhost/${isWizard?'wizard':''}${mode==='augment'?'?augment=test_partner':''}`,runScripts:'outside-only'});
 for(const key of ['window','document','location','localStorage','history','sessionStorage'])globalThis[key]=dom.window[key];
 localStorage.setItem('cbs.accent','tokiwa');
 dom.window.scrollTo=()=>{};

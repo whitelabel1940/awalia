@@ -65,14 +65,14 @@ def test_reflection_waits_until_the_later_slot_and_runs_once(pipeline):
     assert [a['kind'] for a in pipeline.store.list_activities(CID)] == ['self_reflection', 'daily_life']
 
 
-def test_only_writers_receive_the_latest_three_bounded_monologues(pipeline):
+def test_only_writers_receive_the_latest_eight_bounded_monologues(pipeline):
     pipeline.config.autonomy.daily_life.enabled = True
     review(pipeline, f'{DAY} 22:20')
     past = [(clock.parse(f'{DAY} 22:{30 + minute}').isoformat(), f'{minute}番目' + 'あ' * 220)
-            for minute in range(4)]
+            for minute in range(9)]
     with pipeline.store.connect() as db:
         db.executemany('INSERT INTO monologues (character_id,created_at,text,trigger_ref) VALUES (?,?,?,?)',
-                       [(CID, *past[i], f'test:{i}') for i in (0, 3, 1, 2)] +
+                       [(CID, *entry, f'test:{i}') for i, entry in enumerate(reversed(past))] +
                        [('other', clock.parse(f'{DAY} 22:40').isoformat(), '別の人物の独り言', 'test:other')])
     current = f'{DAY} 23:20'
     new_text = '今日は少し肩の力が抜けた。'

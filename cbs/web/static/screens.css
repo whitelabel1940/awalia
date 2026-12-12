@@ -433,7 +433,7 @@ body.onboarding .row>.btn{flex:0 1 auto}
 /* Grid items default to min-width:auto; the one-line status would otherwise widen the whole column on phones. */
 .chat-col>*{min-width:0}
 .chat-band{position:sticky;top:0;z-index:10;display:flex;align-items:center;gap:12px;background:var(--bg);border-bottom:1px solid var(--line);padding:16px 0}
-.chat-band-info{flex:1;min-width:0}.chat-band h2{font:var(--type-section) var(--serif);margin:0}.chat-summary{font-size:var(--type-note);color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin:2px 0 0}
+.chat-band-info{flex:1;min-width:0}.chat-band h2{font:var(--type-section) var(--serif);margin:0;overflow-wrap:anywhere}.chat-summary{font-size:var(--type-note);color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin:2px 0 0}
 .icon-button{display:inline-flex;align-items:center;justify-content:center;flex:none;width:40px;height:40px;padding:0}.icon-button .ui-icon{width:20px;height:20px}
 .chat-col .who{margin:0}.chat-col .who:not(:has(.badge)){height:0}.chat-col .msg .text{border-radius:0}
 .chat-col .message-meta{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:var(--type-meta);margin-top:10px;min-height:24px}
@@ -447,7 +447,7 @@ body.onboarding .row>.btn{flex:0 1 auto}
 .dock{border-top:0}.dock .in{max-width:680px;border:1px solid var(--line);border-radius:22px;background:var(--surface);padding:7px;gap:4px;align-items:flex-end}
 .dock textarea{border:0;border-radius:0;padding:8px 4px;background:transparent;font-size:var(--type-body);line-height:var(--leading-body);resize:none;min-height:0;max-height:none;overflow-y:auto}
 .dock .status,.dock .photo-previews,.dock>.error{max-width:680px}.dock #send-status{text-align:right}.dock #send{border-radius:50%}
-@media(max-width:767px){.app:has(.chat-col){padding-bottom:0}.chat-col{padding-top:0;padding-bottom:calc(66px + var(--composer-space,100px) + env(safe-area-inset-bottom))}.chat-band{padding:12px 0}.dock .in{gap:2px}.dock .icon-button{width:36px;height:36px}.dock #send-status{display:none}.app:has(#composer:focus-within) .nav{display:none}.app:has(#composer:focus-within) .dock{bottom:0;padding-bottom:calc(10px + env(safe-area-inset-bottom))}.app:has(#composer:focus-within) .chat-col{padding-bottom:calc(var(--composer-space,100px) + env(safe-area-inset-bottom))}}
+@media(max-width:767px){.app:has(.chat-col){padding-bottom:0}.chat-col{padding-top:0;padding-bottom:calc(66px + var(--composer-space,100px) + env(safe-area-inset-bottom))}.chat-band{gap:8px;padding:12px 0}.dock .in{gap:2px}.dock .icon-button{width:36px;height:36px}.dock #send-status{display:none}.app:has(#composer:focus-within) .nav{display:none}.app:has(#composer:focus-within) .dock{bottom:0;padding-bottom:calc(10px + env(safe-area-inset-bottom))}.app:has(#composer:focus-within) .chat-col{padding-bottom:calc(var(--composer-space,100px) + env(safe-area-inset-bottom))}}
 @media(pointer:coarse){.dock #send-status{display:none}}
 
 /* UV4: chapter navigation, review rows and shared import controls. */

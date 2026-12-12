@@ -49,6 +49,29 @@ assert.equal(defaultSTTModel({...baseline,models:{actor:'anthropic/text',stt:'ge
 // Skip each chapter, preserving the confirmed partner and completing the voice flag.
 reset();let flow=await onboardingFinishing(root,{name:'ユキ'});assert(!root.querySelector('.progress'));assert.equal(root.querySelectorAll('.chapter-progress>span').length,7);assert.equal(root.querySelector('[aria-current=step]').getAttribute('aria-label'),'見た目');assert.equal(root.querySelector('.chapter-caption strong').textContent,'見た目');assert.equal(root.querySelector('.chapter-caption>span').textContent,'1 / 1');assert.deepEqual([...root.querySelectorAll('.wizard-actions button')].map(b=>b.textContent),['戻る','飛ばす','次へ']);await click('飛ばす');await click('あとで');assert.equal(calls.findLast(c=>c.route==='/api/setup/voice-step').body?.skipped,true);await click('あとで');await click('あとで');assert.equal(root.querySelector('.primary').textContent,'ユキと話しはじめる');assert(root.querySelector('.onboarding-done .face img').src.endsWith('/static/brand/symbol.svg'));assert.equal(root.querySelector('.done-actions').lastElementChild.textContent,'戻る');const browserLocation=globalThis.location;globalThis.location={href:''};await next();assert.equal(location.href,'/#talk');globalThis.location=browserLocation;
 reset();flow=await onboardingFinishing(root,{name:'ユキ',secondPartner:true});await click('飛ばす');await click('あとで');assert(!root.textContent.includes('声で入力'));assert(!root.textContent.includes('バックアップ'));assert(root.textContent.includes('ユキと話しはじめる'));
+const finishEarly='残りはあとにしてすぐ話しはじめる',finishLook='今すぐ見た目・声も整える';
+const button=text=>[...root.querySelectorAll('button')].find(b=>b.textContent===text);
+reset();cfg.voice_setup_done=true;flow=await onboardingFinishing(root,{name:'ユキ',course:'quick'});
+assert.equal(root.querySelector('.primary').textContent,'ユキと話しはじめる');
+assert(root.textContent.includes('見た目や声・バックアップは、あとから「設定」でいつでも整えられます。'));
+assert(button(finishLook).classList.contains('quiet'));
+assert(!calls.some(c=>c.route==='/api/setup/voice-step'||c.body?.tts||c.route.startsWith('/api/voice')));
+assert.equal(cfg.tts.enabled,false);
+await click(finishLook);assert(root.textContent.includes('見た目の整え方'));
+for(const chapter of ['look','voice','voice_input']){
+  reset();cfg.voice_setup_done=chapter==='voice_input';
+  flow=await onboardingFinishing(root,{name:'ユキ',course:'detailed'});
+  assert(root.textContent.includes('見た目の整え方'));
+  if(chapter!=='look')await flow.go(chapter);
+  assert(button(finishEarly).classList.contains('quiet'));
+  await click(finishEarly);
+  assert.equal(root.querySelector('.primary').textContent,'ユキと話しはじめる');
+  assert(button(finishLook));
+  assert.deepEqual(calls.filter(c=>c.route==='/api/setup/voice-step').map(c=>c.body),chapter==='voice_input'?[]:[{skipped:true}]);
+  assert(!calls.some(c=>c.body?.tts));
+}
+reset();await onboardingFinishing(root,{name:'ユキ',course:'quick',lookOnly:true});
+assert(root.textContent.includes('見た目の整え方'));assert(!button(finishEarly));
 // Look pages use the saved editor, retain fields on Back, fold image settings, and save incrementally.
 reset();localStorage.setItem('cbs.look.details.style','true');flow=await onboardingFinishing(root,{name:'ユキ'});await click('設定文と性格から下書きする');assert(root.textContent.includes('下書きが完了'));await next();assert.equal(field('絵柄').value,'水彩');assert.equal(savedLook.person.style.base,'水彩');assert.equal(root.querySelector('details').open,false);input('絵柄','鉛筆');await next();assert(root.textContent.includes('人物像'));assert.equal(savedLook.person.style.base,'鉛筆');assert.equal((await (await fetch('/api/look')).json()).person.style.base,'鉛筆');await click('戻る');assert.equal(field('絵柄').value,'鉛筆');await next();await next();await next();await next();await next();assert(root.textContent.includes('見た目の確認'));assert(root.querySelector('.summary-row').textContent.includes('鉛筆'));assert(root.querySelector('.summary-row button').textContent==='直す');await click('直す');assert.equal(field('絵柄').value,'鉛筆');input('絵柄','水彩に修正');await next();assert.equal(savedLook.person.style.base,'水彩に修正');await flow.go('look-confirm');await next();assert([...root.querySelectorAll('details>summary')].some(e=>e.textContent==='細かい設定'));
 assert(!root.querySelector('pre').closest('details'),'prompt stays expanded');

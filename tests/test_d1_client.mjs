@@ -9,8 +9,13 @@ const root=document.getElementById('screen');
 const base=JSON.parse(execFileSync('.venv/Scripts/python.exe',['-c',"import json; from pathlib import Path; from cbs.config import load_config; print(json.dumps(load_config(data_dir=Path('.tmp/d1_node_config')).model_dump()))"],{encoding:'utf8'}));
 let cfg,calls;
 globalThis.fetch=async(url,options={})=>{
-  const path=url.split('?')[0],body=options.body?JSON.parse(options.body):null;calls.push({path,body});let data;
-  if(path==='/api/settings'){if(body){if(body.models)cfg.models=body.models;if(body.llm)Object.assign(cfg.llm,body.llm);}data=cfg;}
+  const path=url.split('?')[0],body=options.body?JSON.parse(options.body):null;calls.push({path,body,method:options.method});let data;
+  if(path==='/api/settings'){
+    if(body?.models)cfg.models=body.models;
+    if(body?.llm)Object.assign(cfg.llm,body.llm);
+    if(body?.simple){Object.assign(cfg.simple,body.simple);if(cfg.llm.mode==='simple')cfg.models.decision=cfg.simple.decision;}
+    data=cfg;
+  }
   else if(path==='/api/onboarding/state')data={consent:true};
   else if(path.startsWith('/api/onboarding/'))data={text:'# Example',version:'test'};
   else if(path.endsWith('/download'))data={status:'ready'};
@@ -57,6 +62,39 @@ assert.equal(reconcileDecision({actor:'openai/a',judge:'anthropic/b',decision:o}
 assert.deepEqual(requiredProviders({actor:'openai/a',judge:'gemini/b',decision:o}),['openai','gemini','openrouter']);
 assert.equal(modelLabel('',base,'decision'),'返事の確認と同じ AI');
 // The settings entry lists the current Decision choice even when disabled.
-root.replaceChildren();cfg.ai_ready=cfg.connection_verified=true;cfg.models.decision='';void onboardingAI(root,{settingsEntry:true});await tick();
+root.replaceChildren();cfg.ai_ready=cfg.connection_verified=true;cfg.models.decision=cfg.simple.decision='';void onboardingAI(root,{settingsEntry:true});await tick();
 const row=[...root.querySelectorAll('.summary-row')].find(r=>r.firstChild.textContent==='場面の読み取り');assert(row?.textContent.includes('返事の確認と同じ AI'));
-console.log('PASS D1 DOM: five provider combinations, order, defaults, skip/count, back/reset/retain/off, required keys and settings summary');
+
+const {settingsShelves}=await import('../cbs/web/static/settings-shelves.js');
+const mixed=cfg.advanced_presets.find(p=>p.id==='mixed').models;
+cfg.llm.mode='simple';cfg.llm.zdr_only=false;cfg.keys.openrouter='set';cfg.models={...mixed};cfg.simple.decision=o;
+async function showShelf(){
+  root.replaceChildren();history.replaceState(null,'','#settings/ai');await settingsShelves(root,'テスト係');
+  return [...root.querySelectorAll('label')].find(e=>e.firstChild.textContent==='返事の速さと費用（場面の読み取り）').querySelector('select');
+}
+let decision=await showShelf();
+assert.equal(decision.value,o);
+assert.match(decision.options[0].textContent,/速さ優先（おすすめ）/);
+assert.match(decision.options[1].textContent,/費用おさえめ.*約 3 割安く.*2〜3 秒/);
+async function selectDecision(value){decision.value=value;decision.dispatchEvent(new window.Event('change'));await tick();}
+await selectDecision('');
+assert.deepEqual(calls.at(-1),{path:'/api/settings',method:'PUT',body:{simple:{decision:''}}});
+assert(root.textContent.includes('場面の読み取り: 返事の確認と同じ AI'));
+await selectDecision(o);
+assert.deepEqual(calls.at(-1),{path:'/api/settings',method:'PUT',body:{simple:{decision:o}}});
+assert(root.textContent.includes('場面の読み取り: '+o));
+cfg.llm.zdr_only=true;decision=await showShelf();
+assert.equal(decision.value,o);
+assert(root.textContent.includes('専用モデルを使わず「返事の確認と同じ AI」で動きます。'));
+assert(root.textContent.includes('場面の読み取り: 返事の確認と同じ AI'));
+await selectDecision('');
+root.replaceChildren();void onboardingAI(root,{settingsEntry:true});await tick();
+const summary=title=>[...root.querySelectorAll('.summary-row')].find(r=>r.firstChild.textContent===title);
+assert(summary('場面の読み取り').textContent.includes('返事の確認と同じ AI'));
+await summary('AI の組み合わせ').querySelector('button').onclick();await tick();await next();await next();await next();
+assert(summary('場面の読み取り').textContent.includes('返事の確認と同じ AI'));
+const browserLocation=globalThis.location;globalThis.location={href:browserLocation.href};
+await next();assert.equal(location.href,'/#settings/ai');globalThis.location=browserLocation;
+assert.equal(calls.findLast(c=>c.path==='/api/settings/connection').body.settings.simple.decision,'');
+assert.equal(calls.findLast(c=>c.path==='/api/settings'&&c.method==='PUT').body.simple.decision,'');
+console.log('PASS D1 DOM: provider choices, simple decision autosave, ZDR, mixed preset keeps the decision choice');

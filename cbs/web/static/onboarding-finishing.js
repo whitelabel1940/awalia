@@ -9,12 +9,23 @@ import {defaultSTTModel,sttSettingsFields} from './stt.js';
 import {backupSettings} from './backup.js';
 
 // Every write uses saved-partner settings; the partner is already usable.
-export async function onboardingFinishing(parent,{name,secondPartner=false,onBack,settingsEntry,lookOnly=false,lookState,describe=false,coverOnly=false,onLookDone}={}){
+export async function onboardingFinishing(parent,{name,secondPartner=false,course,onBack,settingsEntry,lookOnly=false,lookState,describe=false,coverOnly=false,onLookDone}={}){
   let flow,cfg,look=lookState,voice,voiceHost,backup,backupHost,sttModel,serviceModel,initialVoice;
+  let finishingDeferred=course==='quick',lookSkipped=false,voiceSkipped=false,voiceStepDone=false;
   const settings=async()=>cfg??=await api('/api/settings');
   const saveInput=()=>api('/api/settings',{stt:{auto_send:cfg.stt.auto_send,max_seconds:cfg.stt.max_seconds,silence_seconds:cfg.stt.silence_seconds,device:cfg.stt.device},...(cfg.llm.mode==='simple'?{simple:{stt:sttModel}}:{models:{stt:sttModel}})},'PUT');
   const nextAfterVoice=secondPartner?'done':'voice_input';
-  async function voiceStep(skipped){stopVoice();await api('/api/setup/voice-step',{skipped});return nextAfterVoice;}
+  async function voiceStep(skipped){
+    stopVoice();await api('/api/setup/voice-step',{skipped});voiceStepDone=true;voiceSkipped=skipped;return nextAfterVoice;
+  }
+  function addFinishEarly(p){
+    if(settingsEntry||lookOnly)return;
+    action(p,'残りはあとにしてすぐ話しはじめる',async()=>{
+      stopVoice();
+      if(!voiceStepDone&&!(await settings()).voice_setup_done)await voiceStep(true);
+      finishingDeferred=true;await flow.go('done');
+    }).classList.add('quiet');
+  }
   async function savedLook(){const meta=await api('/api/look');setLookVersion(partnerId,meta.version);return meta;}
   async function ensureLook(){if(!look)look=newLook(await savedLook());return look;}
   async function ensureVoice(){
@@ -22,7 +33,9 @@ export async function onboardingFinishing(parent,{name,secondPartner=false,onBac
     if(!voice){voiceHost=node('div');parent.append(voiceHost);voice=await voiceSettings(voiceHost,cfg,{onboarding:true,allowDisabled:!!settingsEntry});initialVoice=voice.snapshot();}
     return voice;
   }
-  const copy=(id,chapter,next,label,skip)=>({id,chapter,explanation:true,label,render:p=>explanation(p,id,name),next,skip});
+  const copy=(id,chapter,next,label,skip)=>({id,chapter,explanation:true,label,render:async p=>{
+    await explanation(p,id,name);if(['voice','voice_input'].includes(id))addFinishEarly(p);
+  },next,skip});
   const afterFaces=()=>look.ownedImages?'look-cover-import':'look-cover';
   async function persistLook(){look.pending=(look.pending||0)+1;try{await saveLook(look);}finally{look.pending--;}}
   async function describeLook(){
@@ -59,7 +72,7 @@ export async function onboardingFinishing(parent,{name,secondPartner=false,onBac
     }
   },next});
   const screens=[
-    {backAction:()=>onBack?.(),...copy('look','見た目',async()=>{await ensureLook();if(look.ownedImages)look.image.use='sheet';return look.ownedImages?'look-faces':'look-style';},'次へ',()=> 'voice'),render:async p=>{
+    {backAction:()=>onBack?.(),...copy('look','見た目',async()=>{await ensureLook();lookSkipped=false;if(look.ownedImages)look.image.use='sheet';return look.ownedImages?'look-faces':'look-style';},'次へ',()=>{lookSkipped=true;return 'voice';}),render:async p=>{
       await explanation(p,'look',name);await ensureLook();
       choiceCards(p,'見た目の整え方',[['create','これから見た目を決めて、画像を作る'],['import','もう画像がある']],look.ownedImages?'import':'create',v=>{look.ownedImages=v==='import';draft.hidden=look.ownedImages;},{recommended:null});
       const note=notice(p,''),draft=action(p,'設定文と性格から下書きする',async()=>{
@@ -69,7 +82,7 @@ export async function onboardingFinishing(parent,{name,secondPartner=false,onBac
           if(!result.assignments.length){note.update('設定文や性格から読み取れる見た目がありませんでした。「次へ」から入力できます。');return;}
           applyLookDraft(look,result);await persistLook();note.update('下書きが完了しました。次へ進めます。');
         }catch(error){note.update(error.message,'error');}finally{look.pending--;if(next)next.disabled=false;}
-      });draft.hidden=!!look.ownedImages;
+      });draft.hidden=!!look.ownedImages;addFinishEarly(p);
     }},
     ...[['style','絵柄'],['profile','人物像'],['face','顔のパーツ'],['hair','髪型'],['outfit','服装']].map(([id,title],i,all)=>lookPage('look-'+id,title,id,i===all.length-1?'look-confirm':'look-'+all[i+1][0])),
     {id:'look-confirm',chapter:'見た目',render:async p=>{
@@ -128,7 +141,16 @@ export async function onboardingFinishing(parent,{name,secondPartner=false,onBac
     {id:'export-trial',chapter:'バックアップ',render:p=>p.append(node('h2','バックアップ'),node('p','お試しではバックアップを行いません。設定は通常の起動後に行えます。','muted')),next:()=> 'done'},
     {id:'export-options',chapter:'バックアップ',render:p=>{p.append(node('h2','自動バックアップ'));if(!backup){backupHost=node('div');p.append(backupHost);backup=backupSettings(backupHost,cfg,{managed:true,onboarding:true});}else p.append(backupHost);},next:async()=>{await backup.save();return 'export-confirm';}},
     {id:'export-confirm',chapter:'バックアップ',render:p=>p.append(node('h2','バックアップの確認'),node('p',`${cfg.backup.folder} / ${{off:'しない',daily:'毎日',weekly:'毎週'}[cfg.backup.frequency]}`)),next:()=> 'done'},
-    {id:'done',chapter:secondPartner?'声':'バックアップ',explanation:true,label:`${name}と話しはじめる`,render:async p=>{const saved=await savedLook();const portrait=face(name,saved.expressions?.includes('smile')?'smile':'neutral',saved.expressions||[]);if(!saved.expressions?.length){const symbol=node('img');symbol.src='/static/brand/symbol.svg';symbol.alt='';portrait.replaceChildren(symbol);}await explanation(p,'done',name);p.prepend(portrait);},next:()=> 'done'}
+    {id:'done',chapter:secondPartner?'声':'バックアップ',explanation:true,label:`${name}と話しはじめる`,render:async p=>{
+      const saved=await savedLook(),expressions=saved.expressions||[];
+      const portrait=face(name,expressions.includes('smile')?'smile':'neutral',expressions);
+      if(!expressions.length){const symbol=node('img');symbol.src='/static/brand/symbol.svg';symbol.alt='';portrait.replaceChildren(symbol);}
+      await explanation(p,'done',name);p.prepend(portrait);
+      if(finishingDeferred||(lookSkipped&&voiceSkipped)){
+        p.append(node('p',`見た目や声${secondPartner?'':'・バックアップ'}は、あとから「設定」でいつでも整えられます。`,'small muted'));
+        action(p,'今すぐ見た目・声も整える',()=>{finishingDeferred=false;return flow.go('look');}).classList.add('quiet');
+      }
+    },next:()=> 'done'}
   ];
   if(settingsEntry){
     onboardingChrome();await settings();const initial=JSON.stringify({model:cfg.models.stt||'',device:cfg.stt.device});sttModel=cfg.models.stt||'';
@@ -174,5 +196,5 @@ export async function onboardingFinishing(parent,{name,secondPartner=false,onBac
     if(screen.chapter==='バックアップ')route=cfg?.backup_status.trial?['export-trial']:['export-options','export-confirm'];
     return {current:Math.max(1,route.indexOf(screen.id)+1),total:route.length};
   },onDone:()=>{stopVoice();location.href='/#talk';}});
-  await flow.start('look');return flow;
+  await flow.start(finishingDeferred?'done':'look');return flow;
 }

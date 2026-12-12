@@ -18,7 +18,7 @@ def reindex(store, client, config, progress=None):
     # prevents new memories from being added between the snapshot and its commit.
     def snapshot(db):
         entries = []
-        for table, fields in (("memory_episodes", "summary || char(10) || details"),
+        for table, fields in (("memory_episodes", "concat_ws(char(10), NULLIF(summary, ''), NULLIF(details, ''), NULLIF(impression, ''))"),
                               ("user_facts", "content"), ("monthly_digests", "summary || char(10) || details"),
                               ("interests", "topic || char(10) || detail")):
             entries.extend((table, r[0], r[1]) for r in db.execute(f"SELECT id, {fields} FROM {table}"))

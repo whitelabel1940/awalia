@@ -270,7 +270,9 @@ async function loadMemory() {
   for (const m of episodes) {
     const card = element("div", undefined, "signature");
     card.append(element("small", `memory:${m.id} · ${m.time.absolute} · ${m.time.relative} · 会話 ${m.conversation_id} · ${m.status === "archived" ? "アーカイブ" : "有効"}`),
-                element("p", m.summary), element("p", `強さ ${m.strength.toFixed(3)} · 想起 ${m.recall_count}回${m.pinned ? " · pinned" : ""}`, "metrics"),
+                element("p", m.summary));
+    if (m.impression) card.append(element("p", `当時の印象：${m.impression}`, "metrics"));
+    card.append(element("p", `強さ ${m.strength.toFixed(3)} · 想起 ${m.recall_count}回${m.pinned ? " · pinned" : ""}`, "metrics"),
                 element("small", `最終想起: ${m.last_recalled_at ? new Date(m.last_recalled_at).toLocaleString("ja-JP") : "まだなし"}`));
     const details = element("details");
     details.append(element("summary", "会話の詳細"), element("pre", m.details));

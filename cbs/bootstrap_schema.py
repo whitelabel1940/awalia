@@ -415,6 +415,7 @@ class SeedSecret(Strict):
     about: str
     unknowns: list[str]
     constraints: list[str]
+    weight: Literal["light", "normal", "deep"] = "normal"
 
 
 class SeedReveal(Strict):

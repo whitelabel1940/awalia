@@ -207,7 +207,7 @@ export async function onboardingPartner(parent,core,{secondPartner=false,resumeI
       const days=[];for(const kind of ['partner_birthday','user_birthday']){const d=extra[kind];if(d.month||d.day||d.year){if(!d.month||!d.day)throw new Error('誕生日の月と日を入力してください。');days.push({kind,name:kind==='partner_birthday'?`${data.basics.name}の誕生日`:'あなたの誕生日',...d});}}
       const selected=aboutReview?.candidates.filter(c=>c.selected!==false)||[];
       const save=async()=>{await core.confirm({open_style:data.persona.open_style,days,user_name:extra.user_name||'',rules:(extra.rules||'').split(/\r?\n/).map(s=>s.trim()).filter(Boolean),about_token:aboutReview?.token||null,about_keys:selected.map(c=>c.id),about_decisions:Object.fromEntries(selected.filter(c=>c.existing_facts?.length).map(c=>[c.id,c.merge&&c.merge!=='both'?Number(c.merge):null]))});return true;};
-      const finish=async()=>{confirmed=true;selectPartner(data.id);await onboardingFinishing(parent,{name:data.basics.name,secondPartner,onBack:()=>goto('confirmation')});};
+      const finish=async()=>{confirmed=true;selectPartner(data.id);await onboardingFinishing(parent,{name:data.basics.name,secondPartner,course:data.course,onBack:()=>goto('confirmation')});};
       if(await run(body,save,{proceed:finish,repair:false}))await finish();return false;
     }},
     {id:'review-wait',chapter:'性格・暮らし',pending:true,next:()=> 'confirmation',render:p=>{current='review-wait';return explanation(p,'review',data.basics.name);},enter:reviewEnter}

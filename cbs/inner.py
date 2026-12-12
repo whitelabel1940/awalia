@@ -73,10 +73,10 @@ def relationship_domains_summary(model):
     return summary
 
 
-def recent_monologues(store, cid):
+def recent_monologues(store, cid, limit=8):
     with store.connect() as db:
         rows = db.execute('SELECT created_at, text FROM monologues WHERE character_id=? '
-                          'ORDER BY julianday(created_at) DESC, id DESC LIMIT 3', (cid,)).fetchall()
+                          'ORDER BY julianday(created_at) DESC, id DESC LIMIT ?', (cid, limit)).fetchall()
     return [{'time': clock.stamp(row['created_at']), 'text': row['text'][:200]} for row in rows]
 
 

@@ -160,7 +160,11 @@ if(mode==='quick'){
   const revise='/api/bootstrap/jobs/draft/revise';assert.equal(last(revise).body.review_notes['life:auto'],'花の種類を決めたい');await next();
   await click('おまかせの過去を作り直す');assert.match(last(revise).body.review_notes['life:auto'],/別の案に作り直し/);
   await next();assert.equal(root.querySelector('.wizard-actions>.primary').textContent,'この内容でパートナーを迎える');
-  console.log('PASS OB9 quick DOM: 9 scenes, no life questions or adaptive call, collapsed preview, edit and regenerate');process.exit(0);
+  await next();await click('もう一度試す');
+  assert.equal(root.querySelector('.wizard-actions>.primary').textContent,'ユキと話しはじめる');
+  assert(root.querySelector('.onboarding-done'));
+  assert(!calls.some(c=>c.route==='/api/onboarding/look'));
+  console.log('PASS OB9 quick DOM: 9 scenes, no life questions or adaptive call, editable preview, direct to done after confirmation');process.exit(0);
 }
 assert(root.textContent.includes('scenes'));await next();assert(root.textContent.includes('決めなかった場面'));await next();assert(root.textContent.includes('場面 R1'));assert.equal(root.querySelector('.chapter-caption').textContent,'場面の質問2 / 3AI に相談','the explanation is the first page of its part');await choose('A');await next();assert(root.textContent.includes('場面 R2'));await click('戻る');assert(root.querySelector('input[value=A]').checked);await next();
 await click('この章の残りは決めずに進む');assert(root.textContent.includes('depth'));await click('飛ばす');assert(root.textContent.includes('life'));await click('飛ばす');assert(root.textContent.includes('more'));

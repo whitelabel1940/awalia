@@ -1,3 +1,18 @@
 # cargo audit exceptions. Each entry says why it does not apply and when it ends.
+# serde_json 1.0.157 (released 2026-12-07) is newer than the 7-day rule in docs/NOTES.md allows,
+# so it is taken in the next release (from 2026-12-14) and these lines are removed then.
 [advisories]
-ignore = []
+ignore = [
+    # serde_json 1.0.154: RawValue deserialized from serde_json::Map skips JSON validation.
+    # The desktop shell does not use RawValue and only parses local files / local 127.0.0.1 IPC.
+    # Fix 1.0.157 (2026-12-07) usable from 2026-12-14.
+    "RUSTSEC-2026-0649",
+    # serde_json 1.0.154: untrusted deeply-nested RawValue-tagged JSON can overflow the stack (DoS).
+    # The shell only reads its own local settings, 127.0.0.1 pages, and signed official updater JSON.
+    # Fix 1.0.157 (2026-12-07) usable from 2026-12-14.
+    "RUSTSEC-2026-0650",
+    # serde_json 1.0.154: deserializing JSON directly into a map with bool keys can error with non-UTF-8.
+    # The shell has no bool-keyed map deserialization.
+    # Fix 1.0.156/1.0.157 (2026-12-06/07) usable from 2026-12-14.
+    "RUSTSEC-2026-0659",
+]

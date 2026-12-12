@@ -10,6 +10,7 @@ from cbs.aspects import aspect_texts
 from cbs.autonomy import AutonomyField, ask, extract_activity
 from cbs.display_text import display_call
 from cbs.inner import recent_monologues, relationship_domains_summary, update_inner
+from cbs.memory import recent_impressions
 from cbs.situation import NORMAL_TURN
 from cbs.storage import dump_trace
 
@@ -141,6 +142,8 @@ def run_life_activity(pipeline, kind, day, hour, period_start, *, snapshot=None,
                    'period_start': clock.stamp(period_start),
                    'period_end': clock.stamp(clock.iso()), 'slot_hour': hour}
         if kind == 'daily_life':
+            since = (clock.today() - timedelta(days=6)).isoformat()
+            context['recent_daily_life'] = store.recent_life_events(cid, kind, limit=18, summary_limit=160, since=since)
             context['today_situations'] = store.today_situations(cid)
             view = store.current_situation(cid, cfg)
             if view and view['co_presence'] == 'together' and view['freshness'] == 'stale':
@@ -148,6 +151,8 @@ def run_life_activity(pipeline, kind, day, hour, period_start, *, snapshot=None,
                 if not view['private']:
                     context['current_situation']['frame'] = view['frame']
         else:
+            context['recent_reflections'] = store.recent_life_events(cid, kind, limit=7, summary_limit=240)
+            context['recent_impressions'] = recent_impressions(store, cid)
             context['recent_monologues'] = recent_monologues(store, cid)
             context['relationship_domains'] = relationship_domains_summary(store.current_model(pipeline.character))
         with store.autonomy_transaction() as db:

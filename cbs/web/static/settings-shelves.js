@@ -5,7 +5,7 @@ import {preference,remember,applyTheme,applyAccent,accents} from './theme.js';
 import {requestSettings} from './requests.js';
 import {existenceSettings} from './existence.js';
 import {daysSettings} from './days.js';
-import {aiQuestionChoices,openStyleChoices} from './setting-choices.js';
+import {aiQuestionChoices,openStyleChoices,simpleDecisionDefault,simpleDecisionLabel,simpleDecisionChoices,simpleDecisionZdrNote} from './setting-choices.js';
 import {settingsNavigation} from './settings-navigation.js';
 import {entryNotice,reindexAI} from './settings-entry.js';
 import {saveOnEdit} from './settings-save.js';
@@ -113,8 +113,23 @@ export async function settingsShelves(parent,name,savedSettings){
       }
     });
     const connection=node('div',undefined,'settings-value-row');connection.append(node('span','つなぎ方','muted'),node('span',connectionLabel(cfg),'settings-value'));box.append(connection);
-    if(cfg.llm.mode==='simple'){const current=cfg.simple?.actor||cfg.models.actor,candidates=cfg.model_candidates?.actor||[],options=candidates.filter(c=>c.status==='passed').map(c=>[c.model,`${c.label} — ${c.model.replace(/^openrouter\//,'')}`]);const model=select(box,'会話のモデル',[...options,['custom','一覧にないモデル名']],options.some(([id])=>id===current)?current:'custom',()=>{}),custom=field(box,'一覧にないモデル名',current.replace(/^openrouter\//,''),()=>{});custom.maxLength=245;custom.required=true;custom.parentElement.hidden=model.value!=='custom';model.onchange=()=>custom.parentElement.hidden=model.value!=='custom';saveOnEdit(model,v=>v==='custom'?false:put({simple:{actor:v}}));bind(custom,()=>`openrouter/${custom.value.trim().replace(/^openrouter\//,'')}`,v=>({simple:{actor:v}}));const compare=details(box,'候補の比較と料金の目安'),table=node('table');const head=node('tr');for(const t of ['候補','説明','料金の目安（入力 / 出力）','確認'])head.append(node('th',t));table.append(head);for(const c of candidates){const row=node('tr');for(const t of [c.model,c.description,`$${c.input_usd} / $${c.output_usd}`,c.status==='failed'?'検証で問題あり・選択対象外':'確認済み'])row.append(node('td',t));table.append(row);}const wrapper=node('div',undefined,'model-candidates');wrapper.append(table);compare.append(wrapper);help(compare,'料金は100万トークンあたりの参考値です。実際の料金は OpenRouter で確認してください。一覧にないモデルは動作未確認です。');}else {help(box,`会話のモデル · ${cfg.models.actor}`);help(box,'詳細設定では「AI のつなぎ方を変える」で変えます。');}
-    help(box,`場面の読み取り: ${cfg.models.decision||'返事の確認と同じ AI'}`);link(box,'AI のつなぎ方を変える ›','/wizard?ai=1');help(box,'会社・キー・役ごとのモデル・会話を保存しない提供元は、この手順で選び直し、つながるか確かめてから保存します。');await costSettings(body,cfg,structuredClone(cfg),body,{autosave:true});body.append(node('p','返事を出す前に別の AI が、作り話・食い違い・踏み込みすぎを確かめています（常に有効）。','settings-note small muted'));
+    const decisionSummary=node('p',undefined,'small muted');
+    const showDecision=({models,llm})=>{
+      const model=models.decision;
+      const decision=llm.zdr_only&&model?.startsWith('openrouter/')?'':model;
+      decisionSummary.textContent=`場面の読み取り: ${decision||'返事の確認と同じ AI'}`;
+    };
+    if(cfg.llm.mode==='simple'){
+      const current=cfg.simple?.actor||cfg.models.actor,candidates=cfg.model_candidates?.actor||[],options=candidates.filter(c=>c.status==='passed').map(c=>[c.model,`${c.label} — ${c.model.replace(/^openrouter\//,'')}`]);
+      const model=select(box,'会話のモデル',[...options,['custom','一覧にないモデル名']],options.some(([id])=>id===current)?current:'custom',()=>{}),custom=field(box,'一覧にないモデル名',current.replace(/^openrouter\//,''),()=>{});
+      custom.maxLength=245;custom.required=true;custom.parentElement.hidden=model.value!=='custom';model.onchange=()=>custom.parentElement.hidden=model.value!=='custom';
+      saveOnEdit(model,v=>v==='custom'?false:put({simple:{actor:v}}));bind(custom,()=>`openrouter/${custom.value.trim().replace(/^openrouter\//,'')}`,v=>({simple:{actor:v}}));
+      const decision=select(box,simpleDecisionLabel,simpleDecisionChoices,cfg.simple?.decision??simpleDecisionDefault,()=>{});
+      saveOnEdit(decision,async v=>showDecision(await put({simple:{decision:v}})));
+      if(cfg.llm.zdr_only)help(box,simpleDecisionZdrNote);
+      const compare=details(box,'候補の比較と料金の目安'),table=node('table');const head=node('tr');for(const t of ['候補','説明','料金の目安（入力 / 出力）','確認'])head.append(node('th',t));table.append(head);for(const c of candidates){const row=node('tr');for(const t of [c.model,c.description,`$${c.input_usd} / $${c.output_usd}`,c.status==='failed'?'検証で問題あり・選択対象外':'確認済み'])row.append(node('td',t));table.append(row);}const wrapper=node('div',undefined,'model-candidates');wrapper.append(table);compare.append(wrapper);help(compare,'料金は100万トークンあたりの参考値です。実際の料金は OpenRouter で確認してください。一覧にないモデルは動作未確認です。');
+    }else {help(box,`会話のモデル · ${cfg.models.actor}`);help(box,'詳細設定では「AI のつなぎ方を変える」で変えます。');}
+    showDecision(cfg);box.append(decisionSummary);link(box,'AI のつなぎ方を変える ›','/wizard?ai=1');help(box,'会社・キー・役ごとのモデル・会話を保存しない提供元は、この手順で選び直し、つながるか確かめてから保存します。');await costSettings(body,cfg,structuredClone(cfg),body,{autosave:true});body.append(node('p','返事を出す前に別の AI が、作り話・食い違い・踏み込みすぎを確かめています（常に有効）。','settings-note small muted'));
   }
   if(active==='data'){
     await telemetrySettings(body);

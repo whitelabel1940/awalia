@@ -82,6 +82,7 @@ class SimpleConfig(BaseModel):
     models: dict[str, str] = Field(default_factory=dict)
     actor: str | None = None
     judge: str | None = None
+    decision: str | None = None
     actor_candidates: list[ModelCandidate] = Field(default_factory=list)
     judge_candidates: list[ModelCandidate] = Field(default_factory=list)
 
@@ -90,6 +91,13 @@ class SimpleConfig(BaseModel):
     def openrouter_model(cls, value):
         if value is not None and (len(value) > 256 or not re.fullmatch(r"openrouter/[a-zA-Z0-9][a-zA-Z0-9._:/-]*", value)):
             raise ValueError("OpenRouter のモデル名を確認してください。")
+        return value
+
+    @field_validator('decision')
+    @classmethod
+    def decision_model(cls, value):
+        if value not in (None, '', SIMPLE_MODELS['decision']):
+            raise ValueError('場面の読み取りのサービス・モデルを確認してください。')
         return value
 
 
@@ -618,8 +626,6 @@ def load_config(path: Path = ROOT / "config.toml", *, data_dir=None, secrets_dir
         if models.get('stt') == 'local/kotoba-whisper':
             models['stt'] = 'local/haas-ja'
     config = apply_llm_mode(Config.model_validate(values))
-    # Simple mode always runs on the OpenRouter key, so the Decision route adds no key:
-    # every simple-mode user, including one with a different conversation model, gets it.
     config._data_dir = data_dir
     config._characters_root = characters_root
     return config
@@ -630,6 +636,7 @@ def apply_llm_mode(config):
         if not config.llm.advanced_models:
             config.llm.advanced_models = config.models.model_dump()
         config.models = Models.model_validate({**(config.simple.models or SIMPLE_MODELS),
+            'decision': config.simple.decision if config.simple.decision is not None else SIMPLE_MODELS['decision'],
             'vision': config.simple.models.get('vision', SIMPLE_MODELS['vision']),
             'stt': config.simple.models.get('stt', SIMPLE_MODELS['stt']),
             **{role: getattr(config.simple, role) for role in ("actor", "judge", "stt") if getattr(config.simple, role)}})

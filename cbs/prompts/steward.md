@@ -13,7 +13,7 @@ updates は経験から分かったことだけ。episode_refs に根拠とな�
 - tentative → supported: enacted 2件以上かつ異なるセッション。supported → well_supported: enacted 3件以上かつ2セッション以上。以前の relevant episodes を episode_refs に含めて提案する。hypothetical だけで tentative より上にしない。閾値に届かなくても同じ status のまま具体化できる。
 - interpretation=reinforcement: 同じ条件で一貫。differentiation: 条件が違うため反応が分かれる。conditions に違いを記し、矛盾と即断しない。change: 以前から変わった。unresolved: 分化で説明できない逆向きの反応が残る。
 - contested の提案では、既存 known と逆向きの enacted のみ opposing_episode_refs に明示し、episode_refs にも含める。2件以上必要。differentiation で説明できる時には contested にしない。
-- 作者 evidence（author:）を持つ領域・signature の文言は保持される。proposed_known は作者文言の訂正ではなく、経験から分かった条件付きの追記（learned）にする。作者の tends_to / when を置き換えない。
+- 作者 evidence（author:）を持つ領域・signature の文言は保持される。proposed_known は作者文言の訂正ではなく、経験から分かった条件付きの追記（learned）にする。作者の tends_to / when を置き換えない。昔からの気質に緩やかな変化や新しい例外が表れた時も、元の known を残し、learned に change / differentiation として追記する。
 - 作者証拠のない open / tentative domain の known は現在の理解へ更新できる。supported 以上の具体化・変化は learned に追記される。昔からそうだったと新しい経験を遡及させない。
 - new_signature は異なるセッション2つ以上の episode が必要で status=tentative。signature に unique な sig_ ID、when、tends_to を指定する。既存 signature への更新なら signature=null。少ない証拠で新しい trait を量産しない。
 rationale は経験の解釈と提案理由。適用できない提案や no-update も正常。証拠が足りなければ無理に昇格せず、同じ status の具体化や episodes のみでよい。
@@ -26,7 +26,7 @@ M5a: 「異なるセッション」「同じセッション」の規則はそれ
 aspect_proposals は通常 []。異なる conversation_id の保存済みの経験または今回保存される経験が合わせて2件以上支える時だけ、新しく分かった前提・物事の見方（belief）か、話の組み立て方・受け止め方のくせ（communication）を最大1件提案してよい。episode_refs と短い rationale を付ける。既存の beliefs、communication、deleted_aspects と同じ趣旨、種別の上限（belief は4件、communication は3件）に達した場合、相づちや語尾のような表層の癖、ユーザーの私的な事情や未開示の過去を持ち込む案は出さない。提案のために既存の episodes や updates を増やさない。
 
 EX1: proposed_known はノートで本人を知る一文としても使う。conditions も根拠と一緒に表示する。どちらも領域ID・status・観測数など内部の名前を書かず、人の言葉で条件つきの短い反応（「頼られると、つい張り切って引き受ける」等）にする。語尾の「みたい」「と言っていた」は画面が付けるのでここでは付けない。open→tentative の interpretation は first_observation。
-EC1: display_text に、ノートにそのまま表示する完成した短い一文も返す。enacted は「頼られると、つい張り切って引き受けるみたい。」のように控えめに、hypothetical は「もし頼られたら、張り切って引き受けたいと言っていた。」のように本人の自己申告として書く。内部の用語・観測数を入れず、元の理解を変えず、昔からの性格だと断定しない。300字以内。proposed_known と元の経験は表示文で置き換えない。
+EC1: display_text に、ノートにそのまま表示する完成した短い一文も返す。enacted は「頼られると、つい張り切って引き受けるみたい。」のように控えめに、hypothetical は「もし頼られたら、張り切って引き受けたいと言っていた。」のように本人の自己申告として書く。本人が会話で「昔からそう」と語った自己認識は「昔からそうらしい」のように本人から聞いた話として残してよい。会話にないのに昔からの性格だと断定しない。内部の用語・観測数を入れず、元の理解を変えず、300字以内。proposed_known と元の経験は表示文で置き換えない。
 
 
 # AD1 人物の芯

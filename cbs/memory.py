@@ -29,6 +29,7 @@ class MemoryField(BaseModel):
 class ConversationEpisode(MemoryField):
     summary: str = Field(min_length=1)
     details: str = Field(min_length=1)
+    impression: str | None = Field(default=None, max_length=200)
     importance: float = Field(ge=0, le=1)
     pinned: bool
     first_turn: int | None = None
@@ -189,11 +190,8 @@ def today_episodes(memories, recent, limit):
     return sorted(eligible, key=episode_recency, reverse=True)[:limit]
 
 
-def today_packet_memories(store, character_id, memories, recent, *, limit, exclude_ids=(), current=None):
-    """Non-private same-living-day episodes outside recent, bounded for Actor/Check."""
-    picked = today_episodes(memories, recent, limit)
-    if not picked:
-        return []
+def private_memory_exclusions(store, character_id):
+    """Return episode and job IDs barred from memory context by D3."""
     blocked_episodes = {
         f['source_episode'] for f in store.list_user_facts(character_id, current_only=False)
         if f.get('private') and not f.get('allow_mention') and f.get('source_episode') is not None
@@ -203,6 +201,15 @@ def today_packet_memories(store, character_id, memories, recent, *, limit, exclu
             "SELECT DISTINCT j.id FROM memory_jobs j "
             "JOIN situations p ON p.character_id=? AND p.private=1 AND p.turn_id IS NOT NULL "
             "WHERE p.turn_id BETWEEN j.first_turn AND j.last_turn", (character_id,))}
+    return blocked_episodes, blocked_jobs
+
+
+def today_packet_memories(store, character_id, memories, recent, *, limit, exclude_ids=(), current=None):
+    """Non-private same-living-day episodes outside recent, bounded for Actor/Check."""
+    picked = today_episodes(memories, recent, limit)
+    if not picked:
+        return []
+    blocked_episodes, blocked_jobs = private_memory_exclusions(store, character_id)
     excluded = set(exclude_ids) | blocked_episodes
     items = [m for m in picked if m['id'] not in excluded and m.get('job_id') not in blocked_jobs]
     items.sort(key=episode_recency)
@@ -211,14 +218,40 @@ def today_packet_memories(store, character_id, memories, recent, *, limit, exclu
         stamp_at = m.get('started_at') or m.get('created_at')
         entry = {'ref': f"memory:{m['id']}", 'id': m['id'],
                  'summary': (m.get('summary') or '')[:220], 'details': (m.get('details') or '')[:500]}
+        if impression := (m.get('impression') or '').strip():
+            entry['impression'] = impression[:200]
         if stamp_at:
             entry['time'] = clock.stamp(stamp_at, current)
         result.append(entry)
     return result
 
 
-def timed_memory(memory, current=None):
-    result = {k: v for k, v in memory.items() if k != "embedding"}
+def recent_impressions(store, character_id):
+    """Sample the newest, middle and oldest eligible impressions for self-reflection."""
+    first = (clock.today() - timedelta(days=13)).isoformat()
+    stamp_at = "COALESCE(NULLIF(started_at, ''), created_at)"
+    with store.connect() as db:
+        rows = db.execute(
+            f"SELECT id, job_id, {stamp_at} AS stamp_at, summary, impression FROM memory_episodes "
+            f"WHERE character_id=? AND impression IS NOT NULL AND {clock.sql_day(stamp_at)}>=? "
+            f"AND julianday({stamp_at})<=julianday(?) ORDER BY julianday(stamp_at) DESC, id DESC",
+            (character_id, first, clock.iso()),
+        ).fetchall()
+    if not rows:
+        return []
+    blocked_episodes, blocked_jobs = private_memory_exclusions(store, character_id)
+    candidates = [row for row in rows if row['id'] not in blocked_episodes and row['job_id'] not in blocked_jobs
+                  and row['impression'].strip()]
+    if len(candidates) > 3:
+        candidates = [candidates[0], candidates[len(candidates) // 2], candidates[-1]]
+    return [{'time': clock.stamp(row['stamp_at']), 'summary': (row['summary'] or '')[:180],
+             'impression': row['impression'][:200]} for row in candidates]
+
+
+def timed_memory(memory, current=None, *, include_impression=True):
+    result = {k: v for k, v in memory.items() if k not in ("embedding", "impression")}
+    if include_impression and (impression := (memory.get("impression") or "").strip()):
+        result["impression"] = impression
     value = memory.get("started_at") or memory.get("learned_at") or memory.get("created_at")
     if value:
         result["time"] = clock.stamp(value, current)
@@ -529,14 +562,15 @@ def episodize(pipeline, job, *, followups=True):
             # Import runs newest first. A dedicated semantic check must not
             # combine an older report with a later existing event or swap the
             # speaker and addressee. Code provides chronology, not meaning.
-            review_context = {**context, 'episodes': [e.model_dump(mode='json') for e in output.episodes],
+            review_context = {**context, 'episodes': [e.model_dump(mode='json', exclude={'impression'}) for e in output.episodes],
                 'proposed_facts': [f.model_dump(mode='json') for f in output.user_facts]}
             review = for_step(pipeline.client, 'memory', 'memory').generate_json(pipeline.config.models.steward, read_prompt('import_facts_check'),
                 [{'role': 'user', 'content': json.dumps(review_context, ensure_ascii=False)}], ImportFactsCheck)
             checked = ImportFactsCheck.model_validate_json(pipeline.client.sanitize_text(review.parsed.model_dump_json()))
             output = output.model_copy(update={'user_facts': checked.user_facts})
             trace['facts_check'] = pipeline._safe_trace(review.trace())
-        texts = ([e.summary + "\n" + e.details for e in output.episodes] + [f.content for f in output.user_facts]
+        texts = (["\n".join(part for part in (e.summary, e.details, (e.impression or "").strip()) if part)
+                  for e in output.episodes] + [f.content for f in output.user_facts]
                  + [i.topic + "\n" + i.detail for i in output.haru_expressed])
         embedding_started = perf_counter()
         store.require_embedding_model()
@@ -592,7 +626,8 @@ def finish_memory_followups(pipeline, job):
             (job['id'],))]
     output = EpisodizerOutput.model_validate(trace['response']['parsed'])
     from cbs.inner import update_inner
-    event = {'kind': 'conversation', 'conversation_id': job['conversation_id'], 'summary': output.model_dump(mode='json')}
+    event = {'kind': 'conversation', 'conversation_id': job['conversation_id'],
+             'summary': output.model_dump(mode='json', exclude={'episodes': {'__all__': {'impression'}}})}
     if ended_at:
         event['ended_at'] = clock.stamp(ended_at)
     update_inner(pipeline, trigger_ref, event, retroactive=retroactive)
@@ -640,7 +675,8 @@ def link_episode(pipeline, episode_id):
                                        pipeline.config.models.embedding, role="query")[0]
         neighbours = sorted(older,
                             key=lambda e: (-cosine(vector, unpack_vector(e["embedding"])), e["id"]))[:5]
-        context = {"new_episode": timed_memory(new), "neighbours": [timed_memory(e) for e in neighbours]}
+        context = {"new_episode": timed_memory(new, include_impression=False),
+                   "neighbours": [timed_memory(e, include_impression=False) for e in neighbours]}
         messages = [{"role": "user", "content": json.dumps(context, ensure_ascii=False)}]
         trace = {"request": {"model": pipeline.config.models.judge, "messages": messages,
                              "system": (read_prompt("episode_linker") + character_prefix(pipeline.character, actor=True, store=pipeline.store)), "schema": EpisodeLinks.model_json_schema()}}

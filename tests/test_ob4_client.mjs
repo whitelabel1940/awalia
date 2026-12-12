@@ -49,6 +49,7 @@ let login=[...root.querySelectorAll('button')].find(b=>b.textContent==='OpenRout
 await login.onclick();await tick();assert.equal(opened.at(-1),'http://127.0.0.1:9987/oauth/openrouter/start');assert.equal(calls.find(c=>c.route==='/api/external/open').headers['X-Awalia-Desktop'],'fake-desktop');
 assert(root.querySelector('.primary').disabled);assert(root.textContent.includes('連携を待っています'));
 assert(root.textContent.includes('OpenRouter のアカウントと少額クレジットを用意'));assert(root.textContent.includes('もう一度押せます'));
+assert(root.textContent.includes('事前チャージ式'));assert(root.textContent.includes('自動チャージを使わなければ'));assert(root.textContent.includes('まずは 5 ドル'));
 assert(!root.textContent.includes('ブラウザで連携したら、この画面で次へ進めます。'));
 assert(root.querySelector('figure[data-diagram=oauth-steps] svg'));
 assert.equal(root.querySelector('a[href="https://openrouter.ai/settings/credits"]').target,'_blank');assert(!login.disabled);

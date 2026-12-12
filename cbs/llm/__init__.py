@@ -250,7 +250,7 @@ class FakeLLMClient:
             response = self.voice_check_responses.pop(0) if self.voice_check_responses else {'problems': []}
         elif schema.__name__ == 'RevealCheck':
             response = self.reveal_check_responses.pop(0) if self.reveal_check_responses else {'problems': []}
-        elif schema.__name__ == 'SceneEdits':
+        elif schema.__name__ in ('SceneEdits', 'ExistingSceneEdits'):
             response = self.scene_responses.pop(0) if self.scene_responses else {'operations': [
                 {'action': 'add', 'scene_id': None, 'text': '好意を伝えられると、照れながら理由を聞くみたい。'}]}
             if isinstance(response, dict) and 'caption' not in response:

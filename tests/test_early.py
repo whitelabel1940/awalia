@@ -184,7 +184,7 @@ def test_delayed_notice_attaches_to_original_reply(pipeline):
             release.set()
         pipeline.wait_for_expression(result['turn_id'])
         pipeline.wait_for_notice(result['turn_id'])
-    assert [data for kind, data in events if kind == 'self_forming'] == [{'turn_id': result['turn_id']}]
+    assert [data for kind, data in events if kind == 'self_forming'] == [{'turn_id': result['turn_id'], 'target': '#note/scene-1'}]
     assert [kind for kind, _ in events].index('reply') < [kind for kind, _ in events].index('self_forming')
 
 

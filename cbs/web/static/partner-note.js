@@ -10,10 +10,28 @@ export function focusNoteScene(id){
   return true;
 }
 
-export function partnerNote(parent,note){
+export function focusNoteTarget(hash){
+  const scene=/^#note\/scene-(\d+)$/.exec(hash),trait=/^#note\/trait-(.+)$/.exec(hash);
+  if(!scene&&!trait&&hash!=='#note/forming')return false;
+  if(scene&&focusNoteScene(scene[1]))return true;
+  let target;
+  if(trait){
+    let id;
+    try{id=decodeURIComponent(trait[1]);}catch{/* A malformed trait link falls back to the section. */}
+    target=[...document.querySelectorAll('[data-trait-id]')].find(entry=>entry.dataset.traitId===id);
+  }
+  const section=target||document.getElementById('note-forming');
+  if(!section)return false;
+  section.focus({preventScroll:true});
+  section.scrollIntoView?.({block:target?'center':'start'});
+  return true;
+}
+
+export function partnerNote(parent,note,{showEmpty=false}={}){
   const groups=note.self_forming||[],traits=note.self_traits||[];
-  if(!groups.length&&!traits.length)return;
+  if(!groups.length&&!traits.length&&!showEmpty)return;
   const card=node('section',undefined,'card partner-note');
+  card.id='note-forming';card.tabIndex=-1;
   card.append(node('h3',`あなたが知った${note.name}のこと`));
   for(const item of groups){
     const group=node('section',undefined,'note-entry'),heading=node('h4',item.label);group.append(heading);
@@ -35,6 +53,7 @@ export function partnerNote(parent,note){
     const section=node('section',undefined,'note-traits');section.append(node('h4',`見えてきた${note.name}らしさ`));
     for(const trait of traits){
       const entry=node('article',undefined,'note-entry'),text=node('p',trait.text);if(trait.new)text.append(node('span','NEW','badge note-new'));entry.append(text);
+      entry.dataset.traitId=trait.id;entry.tabIndex=-1;
       const links=node('ul',undefined,'small muted trait-sources');
       for(const scene of trait.scenes){
         const li=node('li'),a=node('a',`${scene.label}：${scene.text}`);a.href=`#note/scene-${scene.id}`;

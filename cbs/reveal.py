@@ -7,8 +7,21 @@ from typing import ClassVar
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from cbs.character import RevealGate
 from cbs.interests import bounded_interests, interest_prompt_view
 from cbs.runtime import read_prompt, character_prefix
+
+
+WEIGHT_GATES = {
+    "light": {
+        "L2": RevealGate(days=1, deep_moments=1),
+        "L3": RevealGate(days=3, deep_moments=2, user_disclosures=1),
+    },
+    "deep": {
+        "L2": RevealGate(days=4, deep_moments=3, user_disclosures=1),
+        "L3": RevealGate(days=7, deep_moments=5, user_disclosures=2),
+    },
+}
 
 
 class RevealTruth(BaseModel):
@@ -19,29 +32,53 @@ class RevealTruth(BaseModel):
     L3: str = Field(min_length=1)
 
 
-def allowed_level(definition, metrics, *, manner=None, secret=None):
+def allowed_level(definition, metrics, *, manner=None, secret=None, secret_def=None,
+                  emotional_weight=None, user_disclosure=None):
     if not secret or not secret.get("truth") or secret["status"] == "pending":
         return 0
+    weight = secret_def.weight if secret_def is not None else "normal"
+    weight_gates = WEIGHT_GATES.get(weight, {})
+    gates = {label: gate if "sessions" in gate.model_fields_set else weight_gates.get(label, gate)
+             for label, gate in definition.gates.items()}
     # Once told, a fact remains available even on a casual/pushy follow-up.
-    level = max(secret["disclosed_level"], 1 if manner == "sincere" else 0)
-    for value in (2, 3):
-        gate = definition.gates.get(f"L{value}")
+    base_level = max(secret["disclosed_level"], 1 if manner == "sincere" else 0)
+    for level in (2, 3):
+        gate = gates.get(f"L{level}")
         if gate is not None and all(metrics.get(key, 0) >= count for key, count in gate.model_dump().items()):
-            level = max(level, value)
-    return level
+            base_level = max(base_level, level)
+
+    if manner == "pushy" or emotional_weight != "high" or not 1 <= base_level < 3:
+        return base_level
+    next_level = base_level + 1
+    next_gate = gates.get(f"L{next_level}")
+    if next_gate is None or (weight == "deep" and next_level == 3):
+        return base_level
+
+    current_metrics = {**metrics, "deep_moments": metrics.get("deep_moments", 0) + 1,
+                       "user_disclosures": metrics.get("user_disclosures", 0) + (user_disclosure == "yes")}
+    if weight in ("normal", "deep") and current_metrics["user_disclosures"] < 1:
+        return base_level
+    # Flow waives only days, including for a gate with a legacy sessions requirement.
+    if all(current_metrics.get(key, 0) >= count for key, count in next_gate.model_dump(exclude={"days"}).items()):
+        return next_level
+    return base_level
 
 
-def secret_states(character, store, *, manner=None, requested_id=None, spoilers=False):
+def secret_states(character, store, *, manner=None, requested_id=None, spoilers=False,
+                  secret_def=None, emotional_weight=None, user_disclosure=None):
     metrics = store.relationship_metrics(character.model.character_id)
     saved = {s["secret_id"]: s for s in store.list_secrets(character.model.character_id)}
     states = []
     for definition in character.reveal.secrets:
+        if secret_def is not None and secret_def.id == definition.id:
+            definition = secret_def
         secret = saved.get(definition.id)
         state = {**definition.model_dump(), "secret_id": definition.id,
                  "status": secret["status"] if secret else "ungenerated",
                  "disclosed_level": secret["disclosed_level"] if secret else 0,
-                 "allowed_level": allowed_level(character.reveal, metrics, secret=secret,
-                                                manner=manner if definition.id == requested_id else None),
+                 "allowed_level": allowed_level(character.reveal, metrics, secret=secret, secret_def=definition,
+                                                manner=manner if definition.id == requested_id or manner == "pushy" else None,
+                                                emotional_weight=emotional_weight, user_disclosure=user_disclosure),
                  "generated_turn": secret["generated_turn"] if secret else None,
                  "provenance": secret["provenance"] if secret else None}
         if spoilers:

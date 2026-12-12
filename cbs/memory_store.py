@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS memory_episodes (
  job_id INTEGER REFERENCES memory_jobs(id), started_at TEXT NOT NULL, ended_at TEXT NOT NULL,
  summary TEXT NOT NULL, details TEXT NOT NULL, importance REAL NOT NULL, pinned INTEGER NOT NULL,
  embedding BLOB, recall_count INTEGER NOT NULL DEFAULT 0, last_recalled_at TEXT,
- status TEXT NOT NULL DEFAULT 'active', created_at TEXT NOT NULL
+ status TEXT NOT NULL DEFAULT 'active', created_at TEXT NOT NULL, impression TEXT
 );
 CREATE TABLE IF NOT EXISTS user_facts (
  id INTEGER PRIMARY KEY, character_id TEXT NOT NULL, content TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'current',
@@ -170,9 +170,10 @@ class MemoryStore:
                 if first["id"] > last["id"]:
                     first, last = turns[0], turns[-1]
                 row = connection.execute("INSERT INTO memory_episodes (character_id, conversation_id, job_id, started_at, ended_at, "
-                    "summary, details, importance, pinned, embedding, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "summary, details, importance, pinned, embedding, created_at, impression) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (character_id, job["conversation_id"], job["id"], first["created_at"], last["assistant_at"] or last["created_at"],
-                     episode.summary, episode.details, episode.importance, episode.pinned, pack_vector(vectors[index]), turns[-1]["created_at"]))
+                     episode.summary, episode.details, episode.importance, episode.pinned, pack_vector(vectors[index]),
+                     turns[-1]["created_at"], (episode.impression or "").strip() or None))
                 ids.append(row.lastrowid)
             for index, fact in enumerate(output.user_facts):
                 learned = by_id.get(fact.learned_turn, turns[-1])["created_at"]

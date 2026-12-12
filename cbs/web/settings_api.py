@@ -29,15 +29,16 @@ ALLOWED = {
                  "quiet_start_hour", "quiet_end_hour", "opening", "reserved_gap_hours"},
     "pipeline": {"post_check"}, "models": {"actor", "decision", "judge", "steward", "embedding", "research", "vision", "stt"},
     "llm": {"providers", "mode", "zdr_only"},
-    "simple": {"actor", "judge", "stt"},
+    "simple": {"actor", "judge", "decision", "stt"},
 }
 
 
 def settings_candidate(cfg, body, data_dir):
-    if 'decision' in body.get('models', {}) and body['models']['decision'] is None:
-        # TOML has no null. Persist the equivalent disabled value explicitly so
-        # a restart cannot mistake it for a legacy setting needing a preset.
-        body['models']['decision'] = ''
+    # TOML has no null. Persist a disabled model as an explicit empty string.
+    for section in ('models', 'simple'):
+        values = body.get(section, {})
+        if 'decision' in values and values['decision'] is None:
+            values['decision'] = ''
     base = cfg.model_dump()
     if cfg.llm.mode == "simple":
         base["models"] = cfg.llm.advanced_models or base["models"]
@@ -51,6 +52,8 @@ def settings_candidate(cfg, body, data_dir):
             raise ValueError()
         values["api"] = "chat"
     new = apply_llm_mode(Config.model_validate(overlay(base, body), strict=True))
+    # The transport credential is deliberately excluded from model_dump().
+    new.telemetry = cfg.telemetry
     new._data_dir = data_dir
     for role, value in body.get("models", {}).items():
         if role == 'decision':
@@ -128,6 +131,7 @@ def install_settings(app, pipeline, pipelines, data_dir, selected):
         values["advanced_models"] = cfg.llm.advanced_models or cfg.models.model_dump()
         values['advanced_presets'] = [p.model_dump() for p in cfg.advanced.presets]
         values["simple"] = {role: getattr(cfg.simple, role) or cfg.simple.models.get(role) for role in ("actor", "judge", "stt")}
+        values['simple']['decision'] = cfg.simple.decision if cfg.simple.decision is not None else cfg.simple.models.get('decision', '')
         values["model_candidates"] = {role: [item.model_dump() for item in getattr(cfg.simple, role + "_candidates") if item.status != "pending"]
                                       for role in ("actor", "judge")}
         failures = getattr(pipeline.store, 'llm_failures', None) or FailureState(pipeline.store)
@@ -290,6 +294,7 @@ def install_settings(app, pipeline, pipelines, data_dir, selected):
                             pipeline.client = RoutingLLMClient(new)
                         from cbs.costs import bind
                         bind(pipeline.client, pipeline.store, new)
+                    app.state.telemetry.config = pipeline.config
                     installer.config = new
                     job.installer.config = new
                     if installer.device != new.stt.device:

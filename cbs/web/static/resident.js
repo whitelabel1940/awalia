@@ -1,6 +1,11 @@
 import {saveOnEdit} from './settings-save.js';
 // Native state is authoritative: document.visibilityState alone misses an unfocused window.
 export const isResident=()=>typeof window.__TAURI__?.core?.invoke==='function';
+export function isRemoteClient(){
+  if(isResident())return false;
+  const host=globalThis.location?.hostname?.toLowerCase()||'';
+  return !['','127.0.0.1','localhost','::1','[::1]'].includes(host);
+}
 let context={visible:false,minimized:true,focused:false,foreground:false,everShown:false},firstShow,openTalk,warning,focusInput,focusPending=false;
 const invoke=(command,args)=>window.__TAURI__.core.invoke(command,args);
 const ready=isResident()?(async()=>{
@@ -130,6 +135,7 @@ export function residentSetting(draft){return isResident()&&typeof draft.autonom
 
 export async function startResident({opening,settings,idle,habit,busy,onReply,onOpen,onFocus,onError}){
   if(!isResident()){
+    if(isRemoteClient())return ()=>{};
     await opening();let stopped=false,timer,interval=180000;
     async function tick(){
       try{const cfg=await settings();interval=(cfg.days?.poll_seconds||180)*1000;if(cfg.days?.has_habits&&!busy()&&document.visibilityState==='visible'&&(location.hash||'#talk')==='#talk'){const result=await habit();if(result.speak)await onReply(result);}}

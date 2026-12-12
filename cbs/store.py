@@ -3,6 +3,7 @@ from contextlib import contextmanager
 import json
 from pathlib import Path
 import sqlite3
+from threading import Lock
 from time import perf_counter
 from uuid import uuid4
 
@@ -98,6 +99,7 @@ class Store(MemoryStore, InterestStore, AspectStore, AutonomyStore, StorageStore
     def __init__(self, path: Path | None = None, memory_config=None, embedding_model=None, *, characters_root=None, current_character_id=None, config_path=None):
         from threading import Event
         self.upkeep_stop = Event()
+        self.reply_commit_lock = Lock()
         self._initialize_situation_guard()
         self.memory_config = memory_config
         from cbs.config import load_config, embedding_model as model_name
@@ -172,6 +174,7 @@ class Store(MemoryStore, InterestStore, AspectStore, AutonomyStore, StorageStore
                 "interest_evidence": [("source_activity", "INTEGER REFERENCES activities(id)")],
                 "activities": [("interest_id", "INTEGER REFERENCES interests(id) ON DELETE SET NULL")],
                 "episodes": [("conversation_id", "INTEGER REFERENCES conversations(id)")],
+                "memory_episodes": [("impression", "TEXT")],
                 "canon_facts": [("event_date", "TEXT"), ("status", "TEXT NOT NULL DEFAULT 'current'"),
                                 ("source_activity", "INTEGER REFERENCES activities(id)")],
                 "user_facts": [("private", "INTEGER NOT NULL DEFAULT 0"), ("private_category", "TEXT"),

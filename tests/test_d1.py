@@ -203,6 +203,61 @@ def test_legacy_custom_simple(tmp_path):
     assert load_config(data_dir=tmp_path).models.decision == 'openrouter/google/gemini-decision-1'
 
 
+@pytest.mark.parametrize('value', ['', None, 'openrouter/google/gemini-decision-1'])
+def test_simple_decision_save_and_reload(pipeline, tmp_path, value):
+    import tomllib
+    from cbs.config import apply_llm_mode
+    from shared_helpers import api
+
+    advanced = pipeline.config.llm.advanced_models['decision']
+    web = api(pipeline, tmp_path)
+    response = web.put('/api/settings', json={'llm': {'mode': 'simple'}, 'simple': {'decision': value}})
+    assert response.status_code == 200
+    expected = value or ''
+    assert response.json()['simple']['decision'] == expected
+    assert web.get('/api/settings').json()['simple']['decision'] == expected
+    assert pipeline.config.models.decision == expected
+    settings = tmp_path / 'settings'
+    assert tomllib.loads((settings / 'settings.toml').read_text(encoding='utf-8'))['simple']['decision'] == expected
+    reloaded = load_config(data_dir=settings)
+    assert reloaded.simple.decision == expected
+    assert apply_llm_mode(reloaded).models.decision == expected
+    assert reloaded.llm.advanced_models['decision'] == advanced
+
+
+@pytest.mark.parametrize('decision,zdr,uses_gd1', [('', False, False), ('', True, False),
+    ('openrouter/google/gemini-decision-1', True, False), ('openrouter/google/gemini-decision-1', False, True)])
+def test_simple_decision_connection_and_reply(pipeline, tmp_path, decision, zdr, uses_gd1):
+    from shared_helpers import api
+
+    web = api(pipeline, tmp_path)
+    settings = {'llm': {'mode': 'simple', 'zdr_only': zdr}, 'simple': {'decision': decision}}
+    assert web.post('/api/settings/connection', json={'settings': settings}).status_code == 200
+    assert sum(c.get('role') == 'decision' for c in pipeline.client.calls) == int(uses_gd1)
+    assert web.put('/api/settings', json=settings).status_code == 200
+    assert pipeline.config.models.decision == decision
+    if not uses_gd1:
+        pipeline.client.calls.clear()
+        pipeline.client.text_responses.append('offline reply')
+        result = pipeline.run(pipeline.store.create_session('fixture')['id'], 'hello')
+        pipeline.wait_for_steward()
+        assert pipeline.store.get_trace(result['turn_id'])['Pre-Judge']['used'] == 'judge'
+        assert not any(c.get('role') == 'decision' for c in pipeline.client.calls)
+
+
+def test_simple_decision_rejects_other_models(pipeline, tmp_path):
+    from cbs.config import SimpleConfig
+    from shared_helpers import api
+
+    web = api(pipeline, tmp_path)
+    for model in ('gemini/gemini-decision-1', 'openrouter/google/another-model', ' '):
+        with pytest.raises(ValueError):
+            SimpleConfig(decision=model)
+        settings = {'llm': {'mode': 'simple'}, 'simple': {'decision': model}}
+        assert web.put('/api/settings', json=settings).status_code == 422
+        assert web.post('/api/settings/connection', json={'settings': settings}).status_code == 422
+
+
 class AnsweringFake(FakeLLMClient):
     def decide(self, model, input_text, questions):
         # Generate finite scripted answers from the actual candidate names, not semantics.

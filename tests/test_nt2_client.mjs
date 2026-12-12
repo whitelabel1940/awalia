@@ -7,7 +7,8 @@ const dom=new JSDOM(readFileSync(new URL('../cbs/web/static/index.html',import.m
   url:'https://unit.invalid/#note',runScripts:'outside-only',
 });
 for(const key of ['window','document','location','history','localStorage'])globalThis[key]=dom.window[key];
-window.scrollTo=()=>{};
+let topScrolls=0;
+window.scrollTo=()=>{topScrolls++;};
 const settle=()=>new Promise(resolve=>setTimeout(resolve,25));
 const html='<img src=x onerror=alert(1)><script>悪い文</script>';
 const card=(title,sources=[],in_world=false)=>({title,summary:`# 要約\n- **ひとこと**\n${html}`,sources,in_world});
@@ -30,6 +31,7 @@ const note={name:'ソラ',today_haru:'旧画面の文',activities:[{title:'旧�
   life_details:[{id:1,content:'朝は窓を開ける。'}],now_summary:'調べものを始めた。',
   books:[{title:'物語',author:'作者',read_count:2,chunk_count:7}],interests:[{topic:'散歩'}],
   self_forming:[{label:'散歩について',summary:'歩くと気持ちが落ち着く。',scenes:[{id:7,text:'公園を歩くと落ち着く。',dates:[earlier],evidence:[]}]}],
+  self_traits:[{id:'2:sig_walk:0',text:'歩くことを大事にするみたい。',scenes:[]}],
   past:['教えてくれた話'],diaries:[],knowing:{understandings:[],facts:[]},
 };
 const oldEntry=entry(old,'08:30','self_reflection','前に浮かんだこと。');
@@ -37,6 +39,7 @@ const weekCalls=[];
 let requestCount=0,releaseWeek;
 const weekGate=new Promise(resolve=>{releaseWeek=resolve;});
 let empty=false;
+let noticeTarget='#note/scene-7';
 const json=(data,status=200)=>new Response(JSON.stringify(data),{status});
 globalThis.fetch=async path=>{
   const {pathname,searchParams}=new URL(path,location.href);
@@ -49,7 +52,7 @@ globalThis.fetch=async path=>{
   if(pathname==='/api/look')return json({expressions:['neutral','smile','thinking']});
   if(pathname==='/api/settings')return json({ai_ready:true,early:{notify:true}});
   if(pathname==='/api/sessions')return json([{id:'test'}]);
-  if(pathname==='/api/sessions/test/turns')return json([{id:1,created_at:`${latest}T15:00:00+09:00`,assistant_text:'気づいたこと。',status:'completed',self_forming:true}]);
+  if(pathname==='/api/sessions/test/turns')return json([{id:1,created_at:`${latest}T15:00:00+09:00`,assistant_text:'気づいたこと。',status:'completed',self_forming:true,self_forming_target:noticeTarget}]);
   if(pathname==='/api/note')return json(empty?{name:note.name,timeline:[],timeline_weeks:[]}:note);
   if(pathname==='/api/note/private-settings')return json({categories:{}});
   if(pathname==='/api/share/state')return json({show:false});
@@ -151,12 +154,28 @@ checkTab(1,'#note/scene-7');
 assert(panel().querySelector('.scene-details').open);
 assert.equal(document.activeElement.id,'note-scene-7');
 await route('#talk');
-const notice=document.querySelector('.forming-notice a');
-assert.equal(notice.getAttribute('href'),'#note/partner');
-notice.click();
+const formingLink=()=>document.querySelector('.forming-notice a');
+assert.equal(formingLink().hash,'#note/scene-7');
+noticeTarget='#note/trait-2%3Asig_walk%3A0';
+window.dispatchEvent(new window.Event('focus'));
 await settle();
-checkTab(1,'#note/partner');
+assert.equal(formingLink().hash,noticeTarget);
+const beforeFocus=topScrolls;
+formingLink().click();
+await settle();
+checkTab(1,noticeTarget);
+assert.equal(document.activeElement.dataset.traitId,'2:sig_walk:0');
+await route('#note/forming');
+checkTab(1,'#note/forming');
+assert.equal(document.activeElement.id,'note-forming');
+await route('#note/scene-999');
+checkTab(1,'#note/scene-999');
+assert.equal(document.activeElement.id,'note-forming');
+assert.equal(topScrolls,beforeFocus);
 empty=true;
+await route('#note/forming');
+checkTab(1,'#note/forming');
+assert.equal(document.activeElement.id,'note-forming');
 await route('#note');
 checkTab(0,'#note');
 assert(panel().querySelector('.note-closing').textContent.includes('少しずつ残ります'));

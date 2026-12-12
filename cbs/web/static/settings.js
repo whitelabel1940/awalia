@@ -12,7 +12,7 @@ import {newLook, saveLook, lookSnapshot} from './look-editor.js';
 import {onboardingFinishing} from './onboarding-finishing.js';
 import {voiceSettings} from './voice.js';
 import {embeddingDownload} from './embedding-download.js';
-import {aiQuestionChoices} from './setting-choices.js';
+import {aiQuestionChoices,simpleDecisionDefault,simpleDecisionLabel,simpleDecisionChoices,simpleDecisionZdrNote} from './setting-choices.js';
 import {importSettings} from './import.js';
 import {backupSettings} from './backup.js';
 import {residentControls} from './resident.js';
@@ -123,6 +123,7 @@ export async function settingsScreen(parent, name, {setup=false}={}) {
   const saveConnection=connectionPanel(simple,cfg,()=>draft.simple,{managed:!setup,onConnected:()=>void refreshWarnings()});
   // The judge has a single recommended model, so the simple mode keeps it fixed (choose it in advanced mode).
   draft.simple.judge=draft.simple.judge||cfg.models.judge;
+  draft.simple.decision??=simpleDecisionDefault;
   for(const [role,title] of [['actor','会話のモデル']]){
     const candidates=cfg.model_candidates?.[role]||[],current=draft.simple[role]||cfg.models[role];
     draft.simple[role]=current;
@@ -140,6 +141,8 @@ export async function settingsScreen(parent, name, {setup=false}={}) {
       for(const c of candidates){const row=node('tr');for(const text of [c.model.replace(/^openrouter\//,''),c.description,`$${c.input_usd} / $${c.output_usd}`,c.status==='failed'?'検証で問題あり・選択対象外':'確認済み'])row.append(node('td',text));table.append(row);}const wrapper=node('div',undefined,'model-candidates');wrapper.append(table);simple.append(wrapper);
     }
   }
+  select(simple,simpleDecisionLabel,simpleDecisionChoices,draft.simple.decision,v=>draft.simple.decision=v);
+  const decisionZdrNote=node('p',simpleDecisionZdrNote,'small muted');decisionZdrNote.hidden=!draft.llm.zdr_only;simple.append(decisionZdrNote);
   simple.append(node('p','料金は100万トークンあたりの参考値です。実際の料金は OpenRouter で確認してください。一覧にないモデルは動作未確認です。','small muted'));
   simple.append(node('p','記憶の検索モデルは固定です。変更する場合は詳細設定を使います。','small muted'));
   const advanced=node('div');ai.append(advanced);advanced.hidden=draft.llm.mode!=='advanced';
@@ -156,7 +159,7 @@ export async function settingsScreen(parent, name, {setup=false}={}) {
     }
     renderCredentials();syncPreset();
   });presetBox.append(presetNote);
-  const zdrLabel=node('label',undefined,'switch'),zdr=node('input');zdr.type='checkbox';zdr.checked=draft.llm.zdr_only;zdr.onchange=()=>draft.llm.zdr_only=zdr.checked;
+  const zdrLabel=node('label',undefined,'switch'),zdr=node('input');zdr.type='checkbox';zdr.checked=draft.llm.zdr_only;zdr.onchange=()=>{draft.llm.zdr_only=zdr.checked;decisionZdrNote.hidden=!zdr.checked;};
   zdrLabel.append(zdr,node('span','会話を保存しない提供元だけを使う（OpenRouter）'));ai.append(zdrLabel);
   ai.append(node('p','オンにすると、送った内容を保存しないと申告している提供元だけを使います。使える提供元が減るため、返事が遅くなったり、混み合って失敗したりすることがあります。動画を観る活動は使えなくなります。どの提供元も会話を学習には使わないと申告しています。OpenRouter 以外の接続（Gemini 直接・ローカルモデル）には影響しません。','small muted'));
   function showMode(){for(const role of ['embedding','stt'])if(localBoxes[role])localBoxes[role].hidden=roles[role].provider!=='local';simple.hidden=draft.llm.mode!=='simple';advanced.hidden=draft.llm.mode!=='advanced';for(const input of advanced.querySelectorAll('input,select'))input.disabled=draft.llm.mode!=='advanced';for(const role of ['decision','vision','stt'])if(roleInputs[role]){roleInputs[role].model.disabled=draft.llm.mode!=='advanced'||roles[role].provider==='none';roleInputs[role].model.required=roles[role].provider!=='none';}void downloads.refresh();void sttDownloads.refresh();}

@@ -10,6 +10,7 @@ input.course=quick で具体的な life の回答がない場合は、設定文�
 create の model.beliefs（最大4件）はパートナーの判断の奥にある物事の見方や前提、expression.communication（最大3件）は話の組み立て方・相手の話の受け止め方。既存の回答・設定文・取り込みでのパートナーの発言から根拠がはっきり読めるものだけを短く書き、相づちや語尾など voice.habits と重複させない。根拠がなければそれぞれ [] にし、ユーザー個人の事情や未開示の過去を設定へ移さない。
 model.version は必ず 1（Bootstrap の質問票の版 2 とは別）。tensions.status は必ず unresolved。origin=author と interests.status=established も指定された固定値を守る。
 life_history の各 major_unknowns に reveal.secrets を対応させる。secret.unknowns は対応する major_unknowns の正確な語句。constraints は骨格から導く制約だけで真相を書かない。secrets は定義であり、真相は後の会話で初めて生成する。空の骨格要素や無根拠な重要事件を作らない。
+reveal.secrets の各 weight は、視野が広がった小さなきっかけのように軽く話せる秘密なら light、環境を離れた直接の原因のように打ち明けるのに深い信頼が要る秘密なら deep、その間なら normal を選ぶ。
 major_unknowns の全語句は同じ表記でその要素の open にも入れる。keep の好きは detail が未指定なら topic をそのまま detail に使い、説明を足さない。
 reveal.gates は規則の初期値を使う。L1: days=0, deep_moments=0, user_disclosures=0。L2: days=3, deep_moments=2, user_disclosures=1。L3: days=6, deep_moments=4, user_disclosures=2。人物によって閾値を推測しない。
 入力にない「別れ」のような重要な出来事は、open や secret.about の質問の前提にさえ追加しない。元の環境を離れたことから、師匠や仲間と別れた/関係が途絶えたとは推測できない。関係の現在の継続は未定として残す。

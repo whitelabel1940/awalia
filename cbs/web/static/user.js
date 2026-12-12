@@ -2,7 +2,7 @@ import {newsEntries,refreshNews,newsScreen} from './news.js';
 import {partnerTimeline} from './note-timeline.js';
 import {lifeDetails} from './note-life.js';
 import {noteAspects} from './note-aspects.js';
-import {focusNoteScene,partnerNote} from './partner-note.js';
+import {focusNoteTarget,partnerNote} from './partner-note.js';
 import {dayNotice} from './days.js';
 import {startShareNotice} from './share.js';
 import {microphone} from './stt.js';
@@ -13,7 +13,7 @@ import {requestNotice} from './requests.js';
 import {api, apiError, scoped, $, node, face, icon, chatBand, shell, report, partnerId, selectPartner, setLookVersion, lookAsset, displayDefaults, replyBubbles, typingIndicator, waitingPresentation} from './ui.js';
 import {settingsScreen, connectionGate, settingsRoute} from './settings.js';
 import {leaveSettings,clearSettingsNavigation,settingsHash} from './settings-navigation.js';
-import {configureVoice, stopVoice, voiceButton, autoplayTurn} from './voice.js';
+import {configureVoice, stopVoice, voiceButton, autoplayTurn, voiceAutoplayToggle} from './voice.js';
 import {knowingScreen, checkMentionNotice} from './knowing.js';
 import {diaryScreen} from './diary.js';
 import {partnerHeader} from './note-header.js';
@@ -22,8 +22,8 @@ let band;
 let display={...displayDefaults}, bubbleCancels=[];
 let partner, look, session, history=[], busy=false, ready=false, viewVersion=0, lastDay, waiting, openingWait, sendSequence=0, notifyForming=true, pendingResidentTurn=new URLSearchParams(location.search).get('resident_turn'),pendingResidentFocus=false,navigating=false;
 let syncInFlight, lastSync=-Infinity, activeSends=0, bandRequest=0, preloadedLook=false;
-const attachments=photoComposer({composer:$('composer'),input:$('message'),button:$('photo-add'),picker:$('photo-files'),previews:$('photo-previews'),status:$('photo-status'),onError:report,active:()=>ready&&(location.hash||'#talk')==='#talk'});
-const mic=microphone({button:$('mic'),status:$('mic-status'),input:$('message'),composer:$('composer'),stopVoice,onError:report,active:()=>ready&&!busy&&(location.hash||'#talk')==='#talk',onLock:value=>{$('send').disabled=value||busy;},openTalk:async()=>{if(!ready)return false;if(location.hash!=='#talk'){window.history.replaceState(null,'','#talk');await view();}return true;}});
+const attachments=photoComposer({composer:$('composer'),input:$('message'),button:$('photo-add'),picker:$('photo-files'),previews:$('photo-previews'),status:$('photo-status'),onError:report,onAdjusting:updateSendButton,active:()=>ready&&(location.hash||'#talk')==='#talk'});
+const mic=microphone({button:$('mic'),status:$('mic-status'),input:$('message'),composer:$('composer'),stopVoice,onError:report,active:()=>ready&&!busy&&(location.hash||'#talk')==='#talk',onLock:updateSendButton,openTalk:async()=>{if(!ready)return false;if(location.hash!=='#talk'){window.history.replaceState(null,'','#talk');await view();}return true;}});
 function clock(time){return new Date(time).toLocaleTimeString('ja-JP',{hour:'2-digit',minute:'2-digit'});}
 function dateKey(time){const d=new Date(time);return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;}
 function separator(time) {
@@ -33,11 +33,16 @@ function separator(time) {
   const gap=previous?Math.round((Date.UTC(current.getFullYear(),current.getMonth(),current.getDate())-Date.UTC(previous.getFullYear(),previous.getMonth(),previous.getDate()))/86400000):0;
   $('messages').append(node('div',text+(gap>1?` · ${gap}日ぶりの会話`:''),'sep'));lastDay=time;
 }
-function formingNotice(article) {
-  if(!notifyForming||!article||article.querySelector('.forming-notice'))return;
-  const line=node('p',`${partner.name}のことを、またひとつ知りました。 `,'small muted forming-notice'),link=node('a','ノートで見る');link.href='#note/partner';line.append(link);article.lastElementChild.append(line);
+function formingNotice(article,target) {
+  if(!notifyForming||!article)return;
+  let link=article.querySelector('.forming-notice a');
+  if(!link){
+    const line=node('p',`${partner.name}のことを、またひとつ知りました。 `,'small muted forming-notice');
+    link=node('a','ノートで見る');line.append(link);article.lastElementChild.append(line);
+  }
+  link.href=target||'#note/forming';
 }
-function message(text,time,{user=false,expression='neutral',proactive=false,thinking=false,animate=false,turnId,autoplay=false,pending=false,selfForming=false,requestNotices=[],dayNotices=[],live=false}={}) {
+function message(text,time,{user=false,expression='neutral',proactive=false,thinking=false,animate=false,turnId,autoplay=false,pending=false,selfForming=false,selfFormingTarget,requestNotices=[],dayNotices=[],live=false}={}) {
   const article=node('article',undefined,`${user?'mine':'msg'}${thinking?' thinking':''}${animate?' arrive':''}`), body=node('div'), who=node('div',undefined,'who');
   who.append(node('b',user?'あなた':partner.name,'sr-only'));
   const meta=node('div',undefined,'message-meta');
@@ -48,7 +53,7 @@ function message(text,time,{user=false,expression='neutral',proactive=false,thin
   else if(!user){const cancel=replyBubbles(content,text,display,{animate:live,onAppend:previousHeight=>{if(previousHeight-window.innerHeight-window.scrollY<180)scrollEnd();}});if(live)bubbleCancels.push(cancel);}
   if(turnId)article.dataset.turnId=turnId;
   if(!user&&!thinking)band?.expression(expression);
-  $('messages').append(article);if(!user&&!thinking)voiceButton(meta,turnId,{autoplay:autoplay&&!mic.active,pending,proactive});if(selfForming)formingNotice(article);requestNotice(article,requestNotices);dayNotice(article,dayNotices);return {article,content};
+  $('messages').append(article);if(!user&&!thinking)voiceButton(meta,turnId,{autoplay:autoplay&&!mic.active,pending,proactive});if(selfForming)formingNotice(article,selfFormingTarget);requestNotice(article,requestNotices);dayNotice(article,dayNotices);return {article,content};
 }
 function renderHistory() {
   for(const cancel of bubbleCancels)cancel();bubbleCancels=[];
@@ -57,9 +62,9 @@ function renderHistory() {
   $('messages').setAttribute('role','log');$('messages').setAttribute('aria-live','polite');$('messages').setAttribute('aria-relevant','additions');
   for(const turn of history){
     if(turn.user_text||turn.photos?.length){separator(turn.created_at);const shown=message(turn.user_text,turn.created_at,{user:true});if(turn.status==='completed')readReceipt(shown);photoHistory(shown.content.parentNode,turn.photos,async id=>{turn.photos=turn.photos.filter(p=>p.id!==id);});}
-    if(turn.assistant_text&&turn.status==='completed'){separator(turn.assistant_at||turn.created_at);message(turn.assistant_text,turn.assistant_at||turn.created_at,{expression:turn.expression||'neutral',proactive:turn.kind==='proactive',turnId:turn.id,selfForming:turn.self_forming,requestNotices:turn.request_notices,dayNotices:turn.day_notices});}
+    if(turn.assistant_text&&turn.status==='completed'){separator(turn.assistant_at||turn.created_at);message(turn.assistant_text,turn.assistant_at||turn.created_at,{expression:turn.expression||'neutral',proactive:turn.kind==='proactive',turnId:turn.id,selfForming:turn.self_forming,selfFormingTarget:turn.self_forming_target,requestNotices:turn.request_notices,dayNotices:turn.day_notices});}
   }
-  band=chatBand($('content'),partner.name,look.expressions,latestExpression()||'neutral');newsEntries('talk');
+  band=chatBand($('content'),partner.name,look.expressions,latestExpression()||'neutral',voiceAutoplayToggle());newsEntries('talk');
   if(!history.length){separator(new Date().toISOString());}
   if(!history.some(t=>t.user_text))$('screen').append(node('p','今日のことでも、ふと思ったことでも。ひとことから話してみてください。','hint'));
 }
@@ -81,17 +86,18 @@ function refreshShareInvite(){
   const version=viewVersion,cid=partner?.id;
   void startShareNotice($('composer'),{active:()=>version===viewVersion&&cid===partner?.id&&(location.hash||'#talk')==='#talk'});
 }
-function setBusy(value){busy=value;attachments.setBusy(value);mic.setBusy(value);$('send').disabled=value;$('message').disabled=value;$('send-status').textContent=value?'':'Enter で送る · Shift + Enter で改行';}
-async function loadConversation() {
-  const sessions=await api('/api/sessions');
-  const histories=await Promise.all(sessions.map(s=>api(`/api/sessions/${s.id}/turns`)));
+function updateSendButton(){$('send').disabled=busy||mic.active||attachments.adjusting;}
+function setBusy(value){busy=value;attachments.setBusy(value);mic.setBusy(value);updateSendButton();$('message').disabled=value;$('send-status').textContent=value?'':'Enter で送る · Shift + Enter で改行';}
+async function loadConversation(signal) {
+  const sessions=await api('/api/sessions',undefined,'GET',signal);
+  const histories=await Promise.all(sessions.map(s=>api(`/api/sessions/${s.id}/turns`,undefined,'GET',signal)));
   return {history:histories.flat().sort((a,b)=>a.created_at.localeCompare(b.created_at)||a.id-b.id),
-    session:sessions[0]||await api('/api/sessions',{})};
+    session:sessions[0]||await api('/api/sessions',{},'POST',signal)};
 }
 const latestExpression=()=>history.findLast(t=>t.assistant_text&&t.status==='completed')?.expression;
 const historySignature=turns=>JSON.stringify(turns.map(t=>[
   t.id,t.status,t.kind,t.user_text,t.assistant_text,t.created_at,t.assistant_at,t.expression,
-  (t.photos||[]).map(p=>[p.id,p.width,p.height,p.description]),!!t.self_forming,t.request_notices||[],t.day_notices||[],
+  (t.photos||[]).map(p=>[p.id,p.width,p.height,p.description]),!!t.self_forming,t.self_forming_target||'',t.request_notices||[],t.day_notices||[],
 ]));
 async function refreshTalkBand(){
   if(!band||!onTalk())return;
@@ -173,24 +179,69 @@ async function proactiveReply(result,{notify=true}={}){
   void refreshTalkBand().catch(()=>{});
   if(notify)await notifyResident(partner,result,session.id);
 }
+function waitForRecoveryWake(includeNetwork=false){
+  return new Promise(resolve=>{
+    function wake(){
+      if(document.visibilityState==='hidden')return;
+      document.removeEventListener('visibilitychange',wake);
+      window.removeEventListener('online',wake);
+      window.removeEventListener('focus',wake);
+      resolve();
+    }
+    document.addEventListener('visibilitychange',wake);
+    if(includeNetwork){window.addEventListener('online',wake);window.addEventListener('focus',wake);}
+  });
+}
+const recoveryWindow=90000;
+async function recoverSend(requestSession,requestId){
+  const path=`/api/sessions/${encodeURIComponent(requestSession)}/requests/${encodeURIComponent(requestId)}`;
+  let deadline=performance.now()+recoveryWindow,completed=false;
+  while(true){
+    if(document.visibilityState==='hidden'){
+      await waitForRecoveryWake();
+      deadline=performance.now()+recoveryWindow;
+    }
+    try{
+      const signal=AbortSignal.timeout(Math.max(1,Math.min(5000,Math.ceil(deadline-performance.now()))));
+      if(!completed){
+        const result=await api(path,undefined,'GET',signal);
+        if(result.status==='failed'||result.status==='unknown')return result;
+        completed=result.status==='completed';
+      }
+      if(completed&&document.visibilityState!=='hidden')return {status:'completed',...await loadConversation(signal)};
+    }catch{/* The phone may still be reconnecting to the host. */}
+    const remaining=deadline-performance.now();
+    if(remaining>0)await new Promise(resolve=>setTimeout(resolve,Math.min(1500,remaining)));
+    if(performance.now()>=deadline){
+      // Leave an unconfirmed send pending and stop polling until the connection or view resumes.
+      await waitForRecoveryWake(true);
+      deadline=performance.now()+recoveryWindow;
+    }
+  }
+}
 async function send(e) {
-  e.preventDefault();if(busy||mic.active||!session)return;const text=$('message').value.trim();if(!text&&!attachments.count)return;
+  e.preventDefault();if(busy||mic.active||attachments.adjusting||!session)return;const text=$('message').value.trim();if(!text&&!attachments.count)return;
   openingWait?.presentation.finish();openingWait=null;
   stopVoice();$('error').hidden=true;const at=new Date().toISOString();separator(at);const shownUser=message(text,at,{user:true});$('screen').querySelector('.hint')?.remove();$('message').value='';resizeMessage();if(isTouch())$('message').blur();
   // Text and photos leave the input together and appear in your bubble together; a failure puts both back.
   const taken=attachments.take(),sending=sendingPhotos(shownUser.content.parentNode,taken);setBusy(true);
   const requestStarted=performance.now(), requestSession=session.id, requestPartner=partner.id, requestSequence=++sendSequence;
+  const requestId=Array.from(crypto.getRandomValues(new Uint8Array(16)),byte=>byte.toString(16).padStart(2,'0')).join('');
   activeSends++;
-  const ownWaiting={userText:text,userAt:at,shownUser};waiting=ownWaiting;beginWaiting(ownWaiting);scrollEnd();let reply=false;
+  const ownWaiting={userText:text,userAt:at,shownUser};waiting=ownWaiting;beginWaiting(ownWaiting);scrollEnd();
+  let reply=false,submitted=false,serverError=false,reader;
   try{
     const photos=await attachments.payload(taken);
-    const response=await fetch(scoped(`/api/sessions/${session.id}/messages/stream`),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({content:text,...(photos.length?{photos}:{})})});
-    if(!response.ok)throw apiError(await response.json());
-    const reader=response.body.getReader(),decoder=new TextDecoder();let buffer='';
+    submitted=true;
+    const response=await fetch(scoped(`/api/sessions/${requestSession}/messages/stream`),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({content:text,request_id:requestId,...(photos.length?{photos}:{})})});
+    if(!response.ok){serverError=true;throw apiError(await response.json().catch(()=>({})));}
+    reader=response.body.getReader();const decoder=new TextDecoder();let buffer='';
     function event(frame){
       if(session?.id!==requestSession||partner.id!==requestPartner)return;
       const follow=document.documentElement.scrollHeight-window.innerHeight-window.scrollY<180;
-      const lines=frame.split('\n'),type=lines.find(line=>line.startsWith('event:'))?.slice(6).trim();const data=JSON.parse(lines.filter(line=>line.startsWith('data:')).map(line=>line.slice(5).trimStart()).join('\n'));
+      const lines=frame.split('\n'),type=lines.find(line=>line.startsWith('event:'))?.slice(6).trim();
+      if(type==='error')serverError=true;
+      const data=JSON.parse(lines.filter(line=>line.startsWith('data:')).map(line=>line.slice(5).trimStart()).join('\n'));
       // Only a checked reply event may supply visible assistant text.
       if(type==='error')throw apiError(data);
       if(type==='llm_failures')showFailures(data.notices);
@@ -212,15 +263,33 @@ async function send(e) {
         requestNotice([...document.querySelectorAll('[data-turn-id]')].find(e=>e.dataset.turnId===String(data.turn_id)),data.notices);
       }
       if(type==='self_forming'){
-        const turn=history.find(t=>t.id===data.turn_id);if(turn)turn.self_forming=true;
-        formingNotice([...document.querySelectorAll('[data-turn-id]')].find(e=>e.dataset.turnId===String(data.turn_id)));
+        const turn=history.find(t=>t.id===data.turn_id);if(turn){turn.self_forming=true;turn.self_forming_target=data.target;}
+        formingNotice([...document.querySelectorAll('[data-turn-id]')].find(e=>e.dataset.turnId===String(data.turn_id)),data.target);
       }
       if(type==='cost_notice')showCostNotice($('messages')||$('screen'),data);
       if(follow)scrollEnd();
     }
     while(true){const {value,done}=await reader.read();buffer+=decoder.decode(value||new Uint8Array(),{stream:!done}).replaceAll('\r\n','\n');let split;while((split=buffer.indexOf('\n\n'))!==-1){const frame=buffer.slice(0,split);buffer=buffer.slice(split+2);if(frame.startsWith('event:'))event(frame);}if(done)break;}
     if(!reply)throw new Error('接続が途切れました。会話を読み直してください。');
-  }catch(error){ownWaiting.presentation.finish(reply);if(requestSequence===sendSequence)report(error);if(!reply){$('message').value=text;resizeMessage();sending?.remove();attachments.restore(taken);}}
+  }catch(error){
+    void reader?.cancel().catch(()=>{});
+    if(!reply&&submitted&&!serverError){
+      const recovered=await recoverSend(requestSession,requestId);
+      if(recovered.status==='completed'){
+        reply=ownWaiting.replied=true;
+        ownWaiting.presentation.finish(true);
+        sending?.remove();attachments.release(taken);
+        if(partner?.id===requestPartner){({history,session}=recovered);if(onTalk())renderHistory();}
+        return;
+      }
+      error=recovered.status==='failed'
+        ? apiError(recovered.error||{})
+        : new Error('接続が途切れました。会話を読み直してください。');
+    }
+    ownWaiting.presentation.finish(reply);
+    if(requestSequence===sendSequence)report(error);
+    if(!reply){$('message').value=text;resizeMessage();sending?.remove();attachments.restore(taken);}
+  }
   finally{
     void refreshFailures();
     if(reply)refreshShareInvite();
@@ -234,8 +303,8 @@ async function send(e) {
 }
 const NOTE_TIME_SUFFIX='の時間';
 const noteHashes=['#note','#note/partner','#note/diary','#note/user'];
-const noteSceneId=hash=>/^#note\/scene-(\d+)$/.exec(hash)?.[1];
-const noteTabIndex=hash=>hash.startsWith('#note/scene-')?1:Math.max(0,noteHashes.indexOf(hash));
+const isNoteTarget=hash=>/^#note\/(?:scene-\d+|trait-.+|forming)$/.test(hash);
+const noteTabIndex=hash=>isNoteTarget(hash)?1:Math.max(0,noteHashes.indexOf(hash));
 const noteTitles=name=>[`${name}${NOTE_TIME_SUFFIX}`,`${name}のこと`,'ふたりのこと','あなたのこと'];
 const noteSubtitles=name=>[`${name}がひとりで過ごした時間や、ふとこぼれたこと。`,
   `${name||'あなたのパートナー'}を知っていく、ひとつの手帖。`,'話したことも、交わした言葉も、ふたりのあわいに。',`${name}が話しながら分かってきた、あなたのこと。`];
@@ -291,16 +360,17 @@ function haruNote(parent,note,look,refresh) {
   parent.append(node('p','会話のなかで、ふと教えてくれたこと。自然な人となりを、少しずつ書き留めています。','muted'));
   const {books=[],interests=[],past=[]}=note;
   const empty=!note.life_details?.length&&!note.self_traits?.length&&!note.self_forming?.length&&!books.length&&!note.now_summary&&!interests.length&&!past.length&&!note.aspects?.beliefs?.length&&!note.aspects?.communication?.length;
+  const showEmpty=isNoteTarget(location.hash);
   if(empty)parent.append(node('p',`まだ、白いページです。話していくうちに、${note.name||'あなたのパートナー'}のことが少しずつここに残っていきます。`,'note-closing'));
-  if(empty&&!note.aspects)return;
+  if(empty&&!note.aspects&&!showEmpty)return;
   const list=node('div',undefined,'note-list');parent.append(list);
   lifeDetails(list,note.life_details,refresh);
   if(note.aspects)noteAspects(list,note.aspects,refresh);
-  if(empty)return;
+  if(empty){partnerNote(list,note,{showEmpty});return;}
   if(note.now_summary){const c=node('section',undefined,'card');c.append(node('h3','今の様子'),node('p',note.now_summary));list.append(c);}
   if(books.length){const c=node('section',undefined,'card');c.append(node('h3','読んでいる本'));for(const b of books)c.append(node('p',`${b.title} / ${b.author}`),node('p',`${b.read_count} / ${b.chunk_count} 区切り${b.finished_at?'・読了':''}`,'small muted'));list.append(c);}
   if(interests.length){const c=node('section',undefined,'card');c.append(node('h3','好きなこと、気になること'));const items=node('ul',undefined,'interest-list');c.append(items);for(const i of interests){const item=node('li');item.append(node('span',i.topic));if(i.new)item.append(node('span','NEW','badge note-new'));if(i.detail&&i.detail!==i.topic)item.append(node('p',i.detail,'small muted'));items.append(item);}list.append(c);}
-  partnerNote(list,note);
+  partnerNote(list,note,{showEmpty});
   if(past.length){const c=node('section',undefined,'card');c.append(node('h3','教えてくれた昔の話'));for(const text of past)c.append(node('p',text));list.append(c);}
   parent.append(node('p',note.has_undisclosed_past?'まだ知らないことも、きっと。話していくうちに、少しずつ。':'この先も、少しずつページが増えていきます。','note-closing'));
 }
@@ -342,8 +412,7 @@ async function view() {
       const target=$(/days/.test(location.hash)?'partner-days':'partner-requests');target?.focus({preventScroll:true});target?.scrollIntoView?.({block:'start'});
       return;
     }
-    const scene=noteSceneId(location.hash);
-    if(tab==='note'&&scene&&focusNoteScene(scene))return;
+    if(tab==='note'&&focusNoteTarget(location.hash))return;
   }catch(e){if(version===viewVersion)report(e);}
   if(version===viewVersion)window.scrollTo(0,0);
 }
@@ -352,7 +421,7 @@ function resizeMessage(){const e=$('message');e.style.height='auto';const line=p
 $('message').addEventListener('input',resizeMessage);
 window.addEventListener('resize',resizeMessage);
 $('composer').addEventListener('submit',send);
-$('message').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();$('composer').requestSubmit();}});
+$('message').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229&&!isTouch()){e.preventDefault();$('composer').requestSubmit();}});
 window.addEventListener('hashchange',view);
 // Failure text in the dock makes it taller; keep the last message clear of it.
 if(window.ResizeObserver)new ResizeObserver(()=>{

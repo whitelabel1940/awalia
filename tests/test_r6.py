@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import re
 import tomllib
+from types import SimpleNamespace
 from uuid import UUID
 import zipfile
 
@@ -50,6 +51,7 @@ def test_no_collection_under_each_gate(telemetry, monkeypatch, gate):
     t.step('ai', True)
     t.error('server', RuntimeError('private'))
     t.daily_turns()
+    t.first_reply_completed()
     asyncio.run(t.flush())
     assert not queued(t)
     assert before == sorted(p.name for p in t.root.glob('*'))
@@ -135,6 +137,95 @@ def test_daily_bounds_all_partners_no_zero_and_no_repeats(telemetry, monkeypatch
     props = [e['properties'] for e in batches]
     assert [(p['date'], p['turns']) for p in props] == [('2026-10-29', 2), ('2026-11-04', 1)]
     assert set(props[0]) == {'date', 'turns', 'version', '$process_person_profile', '$geoip_disable', 'distinct_id'}
+
+
+def test_first_reply_sent_once_and_retained(telemetry, pipeline, monkeypatch):
+    t = telemetry
+    pipeline.store.telemetry = t
+    session = pipeline.store.create_session('fixture')['id']
+    pipeline.client.text_responses = ['first reply', 'second reply']
+    pipeline.client.json_responses = [{}, {'problems': []}, {}, {'problems': []}]
+    sent = []
+
+    async def fake(host, key, batch):
+        sent.extend(batch)
+
+    monkeypatch.setattr('cbs.telemetry.send_batch', fake)
+    marker = 'once:first_reply_completed'
+    with clock.at('2026-11-04T10:00:00+09:00'):
+        pipeline.store.add_turn(session, '', 'opening', {}, kind='proactive')
+        pipeline.store.add_turn(session, 'failed text', None, {}, status='failed')
+        pipeline.store.add_turn(session, '', 'assistant only', {})
+        assert pipeline.run(session, 'private first reply')['assistant_text']
+        event, = queued(t)
+        assert event['event'] == 'first_reply_completed'
+        assert set(event['properties']) == {'version', '$process_person_profile', '$geoip_disable', 'distinct_id'}
+        asyncio.run(t.flush())
+        assert pipeline.run(session, 'private second reply')['assistant_text']
+        assert not queued(t)
+    with clock.at('2026-12-06T10:00:00+09:00'):
+        again = Telemetry(t.config, t.root.parent, t.store)
+        again.app_started()
+        assert again._read('state.json', {})[marker] == '2026-11-04'
+
+        def unexpected_db():
+            pytest.fail('A lifetime marker must skip the database')
+
+        with monkeypatch.context() as patch:
+            patch.setattr(again, 'store', SimpleNamespace(connect=unexpected_db))
+            again.first_reply_completed()
+        asyncio.run(again.flush())
+    assert [event['event'] for event in sent].count('first_reply_completed') == 1
+
+
+def test_first_reply_does_not_report_existing_conversations(telemetry, pipeline):
+    t = telemetry
+    pipeline.store.telemetry = t
+    older = t.store.create_session('older')['id']
+    for _ in range(2):
+        t.store.add_turn(older, 'old message', 'old reply', {})
+    session = t.store.create_session('fixture')['id']
+    assert pipeline.run(session, 'new reply')['assistant_text']
+    assert not queued(t)
+    assert 'once:first_reply_completed' in t._read('state.json', {})
+
+
+@pytest.mark.parametrize('mode', ['proactive', 'consent_off'])
+def test_first_reply_excludes_proactive_and_respects_consent(telemetry, pipeline, mode):
+    from threading import Event
+    from cbs.autonomy import Proactive
+
+    t = telemetry
+    pipeline.store.telemetry = t
+    session = t.store.create_session('fixture')['id']
+    if mode == 'proactive':
+        pipeline.client.json_responses = [{'problems': []}]
+        assert pipeline.proactive_reply(session, Proactive(speak=True, reason='test'), Event())
+    else:
+        t.set_enabled(False, '')
+        assert pipeline.run(session, 'private reply')['assistant_text']
+    assert not queued(t)
+    assert 'once:first_reply_completed' not in t._read('state.json', {})
+
+
+def test_app_started_reads_current_decision_setting(telemetry, pipeline, tmp_path):
+    from cbs.web import create_app
+
+    pipeline.config.telemetry.key = telemetry.config.telemetry.key
+    app = create_app(pipeline, settings_dir=tmp_path)
+    web = TestClient(app)
+    t = app.state.telemetry
+    for date, decision in [('2026-11-04', 'openrouter/google/gemini-decision-1'), ('2026-11-05', '')]:
+        with clock.at(date + 'T10:00:00+09:00'):
+            assert web.put('/api/settings', json={'llm': {'mode': 'simple'}, 'simple': {'decision': decision}}).status_code == 200
+            t.app_started()
+            assert queued(t)[-1]['properties']['ai'].get('decision') == (decision or None)
+
+
+def test_first_reply_disclosed_in_both_notices():
+    notice = '初めての会話が完了したこと'
+    assert notice in explanation()['text']
+    assert notice in Path('release/public/PRIVACY.md').read_text(encoding='utf-8')
 
 
 def test_consent_day_excluded_rotation_and_retention(telemetry, monkeypatch):
@@ -286,6 +377,7 @@ def test_reply_and_import_failures_are_captured(telemetry, pipeline, tmp_path, m
     assert response.status_code == 422
     places = {e['properties']['where'] for e in queued(app.state.telemetry)}
     assert {'reply', 'import'} <= places
+    assert not any(e['event'] == 'first_reply_completed' for e in queued(app.state.telemetry))
 
 
 def test_backup_excludes_id_and_queue(telemetry, pipeline, tmp_path):

@@ -1,9 +1,38 @@
 import {saveOnEdit} from './settings-save.js';
 import {notice,choiceCards} from './onboarding.js';
 import {api, scoped, node, field, select, action, card, icon} from './ui.js';
-import {isResident, residentVisible, refreshResidentVisible} from './resident.js';
+import {isRemoteClient, isResident, residentVisible, refreshResidentVisible} from './resident.js';
 import {voiceTips} from './voice-tips.js';
 let config={enabled:false,autoplay:true}, current, request, objectUrl, generation=0, finishPlayback, automaticPlayback=false, resetControl;
+const localAutoplayKey='cbs.voiceLocalAutoplay';
+const localAutoplayLabel='この端末で自動で読み上げる';
+let unsavedAutoplay;
+export function localAutoplayEnabled(){
+  if(unsavedAutoplay!==undefined)return unsavedAutoplay;
+  try{
+    const value=localStorage.getItem(localAutoplayKey);
+    if(value==='on'||value==='off')return value==='on';
+  }catch{}
+  return !isRemoteClient();
+}
+export function setLocalAutoplay(enabled){
+  try{localStorage.setItem(localAutoplayKey,enabled?'on':'off');unsavedAutoplay=undefined;}
+  catch{unsavedAutoplay=enabled;}
+  if(!enabled&&automaticPlayback)stopVoice();
+}
+export function voiceAutoplayToggle(){
+  if(!config.enabled||!(config.autoplay||config.autoplay_proactive))return;
+  const button=node('button',undefined,'btn quiet icon-button');
+  button.type='button';button.setAttribute('aria-label',localAutoplayLabel);
+  function paint(){
+    const enabled=localAutoplayEnabled();
+    button.setAttribute('aria-pressed',String(enabled));
+    button.title=enabled?'この端末の自動読み上げをオフにする':'この端末の自動読み上げをオンにする';
+    button.replaceChildren(icon(enabled?'speaker':'speakerOff'));
+  }
+  button.onclick=()=>{setLocalAutoplay(!localAutoplayEnabled());paint();};
+  paint();return button;
+}
 function playbackVolume(){try{const value=localStorage.getItem('cbs.voiceVolume');const number=value===null?1:Number(value);return Number.isFinite(number)?Math.min(1,Math.max(0,number)):1;}catch{return 1;}}
 let volume=playbackVolume();
 function setVolume(value){volume=value;try{localStorage.setItem('cbs.voiceVolume',String(volume));}catch{}if(current)current.volume=volume;for(const audio of document.querySelectorAll('.voice-references audio'))audio.volume=volume;}
@@ -18,8 +47,11 @@ export async function voiceQuickSettings(parent,cfg,name){
     const label=node('label',undefined,'switch'),input=node('input');input.type='checkbox';input.checked=!!cfg.tts[key];label.append(input,node('span',title));box.append(label);
     if(key==='enabled')enabled=input;else controls.push(input);saveOnEdit(input,v=>api('/api/settings',{tts:{[key]:v}},'PUT'));
   }
+  const localLabel=node('label',undefined,'switch'),localInput=node('input');
+  localInput.type='checkbox';localInput.checked=localAutoplayEnabled();localInput.onchange=()=>setLocalAutoplay(localInput.checked);
+  localLabel.append(localInput,node('span',localAutoplayLabel));box.append(localLabel);controls.push(localInput);
   const volumeInput=field(box,'再生の音量',Math.round(volume*100),v=>{setVolume(Number(v)/100);value.textContent=v+'%';}),value=node('output',`${Math.round(volume*100)}%`);volumeInput.type='range';volumeInput.min=0;volumeInput.max=100;const volumeRow=node('div',undefined,'row volume-row');volumeInput.parentElement.append(volumeRow);volumeRow.append(volumeInput,value);controls.push(volumeInput);saveOnEdit(volumeInput,v=>setVolume(Number(v)/100));
-  const paint=()=>{for(const e of controls)e.disabled=!enabled.checked;};enabled.addEventListener('change',paint);paint();box.append(node('p','音量はこの端末にだけ、すぐ保存します。','small muted'));
+  const paint=()=>{for(const e of controls)e.disabled=!enabled.checked;};enabled.addEventListener('change',paint);paint();box.append(node('p','音量と自動読み上げのオン／オフはこの端末にだけ、すぐ保存します。','small muted'));
   const change=node('a','声を変える','btn settings-flow');change.append(icon('right'));change.href='/wizard?voice=1';box.append(change,node('p','声の作り方・参照音声・音声のエンジンは、この手順の中で選び直せます。','small muted'));
 }
 export function stopVoice(){resetControl?.();resetControl=null;generation++;automaticPlayback=false;request?.abort();request=null;current?.pause();current=null;finishPlayback?.();finishPlayback=null;if(objectUrl)URL.revokeObjectURL(objectUrl);objectUrl=null;}
@@ -66,7 +98,10 @@ async function streamedAudio(response,version,onStatus){
 }
 async function play(path,body,onStatus=()=>{},onReady=()=>{},automatic=false){
   const startingGeneration=generation;
-  try{if(automatic&&(!await refreshResidentVisible()||startingGeneration!==generation))return;}catch{return;}
+  if(automatic){
+    try{if(!await refreshResidentVisible())return;}catch{return;}
+    if(startingGeneration!==generation||!localAutoplayEnabled())return;
+  }
   stopVoice();automaticPlayback=automatic;const version=generation, controller=new AbortController();request=controller;
   try{
     onStatus('音声を準備しています…');
@@ -97,17 +132,17 @@ export function voiceButton(parent,turnId,{autoplay=false,pending=false,proactiv
   function paint(text=''){active=text==='再生中'||text==='音声を準備しています…';button.setAttribute('aria-label',active?'止める':'声で聞く');button.setAttribute('aria-pressed',String(active));button.replaceChildren(icon(active?'stop':'speaker'));status.textContent=text;}
   const start=(automatic=false)=>play(`/api/turns/${turnId}/audio/stream`,{},text=>{paint(text);if(active)resetControl=()=>{if(active)paint();};},()=>{},automatic);
   button.onclick=()=>{if(active)stopVoice();else return start();};row.start=start;paint();row.append(button,status);parent.append(row);
-  if(autoplay&&config.autoplay&&(!proactive||config.autoplay_proactive)&&!pending)void start(true);
+  if(autoplay&&config.autoplay&&(!proactive||config.autoplay_proactive)&&!pending&&localAutoplayEnabled())void start(true);
 }
 export function autoplayTurn(turnId){
-  if(!config.enabled||!config.autoplay)return;
+  if(!config.enabled||!config.autoplay||!localAutoplayEnabled())return;
   const article=[...document.querySelectorAll('[data-turn-id]')].find(e=>e.dataset.turnId===String(turnId));
   const row=article?.querySelector('.voice-playback');
   if(row)void row.start(true);
 }
 // A resident page has no chat article, but uses the same automatic playback gates. Its turns are always speak-ups.
 export function autoplayResidentTurn(turnId){
-  if(config.enabled&&config.autoplay&&config.autoplay_proactive)void play(`/api/turns/${turnId}/audio/stream`,{},()=>{},()=>{},true);
+  if(config.enabled&&config.autoplay&&config.autoplay_proactive&&localAutoplayEnabled())void play(`/api/turns/${turnId}/audio/stream`,{},()=>{},()=>{},true);
 }
 window.addEventListener('resident-visibility-change',()=>{if(automaticPlayback&&isResident()&&!residentVisible())stopVoice();});
 const bytes=value=>`${(value/1e6).toFixed(1)} MB`;

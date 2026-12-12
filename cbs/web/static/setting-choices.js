@@ -1,6 +1,13 @@
 // Only wording and explicit input assignments live here. The Reader finds conflicts.
 export const aiQuestionChoices={immersive:'人として答える',playful:'はっきりさせずにかわす',honest:'正直に答える'};
 export const contactChoices={A:'同じ世界で、離れて暮らす',B1:'近くに住んでいる',B2:'一緒に暮らす',C:'別の世界から画面越しに'};
+export const simpleDecisionDefault='openrouter/google/gemini-decision-1';
+export const simpleDecisionLabel='返事の速さと費用（場面の読み取り）';
+export const simpleDecisionChoices=[
+  [simpleDecisionDefault,'速さ優先（おすすめ） — 専用モデル（Gemini Decision 1）'],
+  ['','費用おさえめ — 返事の確認と同じ AI（約 3 割安く、返事は 2〜3 秒ゆっくり）'],
+];
+export const simpleDecisionZdrNote='※「会話を保存しない提供元だけを使う」がオンの間は、専用モデルを使わず「返事の確認と同じ AI」で動きます。';
 export function beingWarnings(mode,aiQuestion,contact){
   const notes=[];
   if(mode==='ai'&&aiQuestion==='immersive')notes.push('AI として暮らす設定で、「AI なの？」と聞かれたら人として答えます。');

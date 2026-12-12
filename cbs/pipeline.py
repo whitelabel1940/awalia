@@ -251,7 +251,7 @@ def assemble_packet(character, judge: PreJudge, *, current_datetime=None, previo
                 ref = newer
         return list(selected.values())
 
-    counterevidence = with_updates(counterevidence)
+    counterevidence = [{k: v for k, v in m.items() if k != 'impression'} for m in with_updates(counterevidence)]
     episode_refs = list(dict.fromkeys(use.ref for use in judge.memory_use
                                     if use.ref in memories and use.relevant_now == "yes" and use.ref.startswith("episode:")))[:5]
     judge = judge.model_copy(update={
@@ -662,7 +662,8 @@ class TurnPipeline:
                    "user_text": user_text, "recent_turns": recent,
                    "current_datetime": current_datetime, "previous_session_datetime": previous_datetime,
                    "current_utterance": current_utterance,
-                   "unfinished_ledger": active_plans, "candidate_memories": candidate_memories}
+                   "unfinished_ledger": active_plans,
+                   "candidate_memories": [{k: v for k, v in m.items() if k != 'impression'} for m in candidate_memories]}
         context["secrets"] = [{"id": s.id, "about": s.about} for s in self.character.reveal.secrets]
         context['private_facts_policy'] = self.store.private_context(self.config.character.id)
         context['partner_requests'] = request_state
@@ -747,7 +748,8 @@ class TurnPipeline:
                         trace["Reveal Generator"] = generate_truth(self.character, self.store, self.client, self.config, judge.reveal_request.secret_id)
             states = secret_states(self.character, self.store, spoilers=True,
                                    requested_id=judge.reveal_request.secret_id if judge.reveal_request else None,
-                                   manner=judge.reveal_request.manner if judge.reveal_request else None)
+                                   manner=judge.reveal_request.manner if judge.reveal_request else None,
+                                   emotional_weight=judge.emotional_weight, user_disclosure=judge.user_disclosure)
             if degraded:
                 states = {**states, 'secrets': [{**s, 'allowed_level': 0} for s in states['secrets']]}
             step = "Packet"
@@ -922,7 +924,8 @@ class TurnPipeline:
         trace["Timeline"] = timeline.snapshot()
         safe_trace = self._safe_trace(trace)
         save_started = perf_counter()
-        with self._opening_lock:
+        # Both the saved reply and its first-reply count must be ordered across partners.
+        with self._opening_lock, self.store.reply_commit_lock:
             if proactive_cancel is not None and proactive_cancel.is_set():
                 return None
             if proactive_decision is None:
@@ -931,6 +934,9 @@ class TurnPipeline:
                                           post_check=safe_trace["Commit"]["input"]["post_check"],
                                           conversation_id=conversation_id, created_at=turn_at, assistant_at=assistant_at,
                                           kind="proactive" if proactive_decision is not None else "conversation", expression=expression, photos=photos)
+            if proactive_decision is None and user_text:
+                from cbs.telemetry import record_first_reply
+                record_first_reply(self.store)
         from cbs.photos import public_photos
         response_body = {"turn_id": turn_id, "session_id": session_id, "assistant_text": reply,
                          "expression": expression, "expression_pending": face_pending, "assistant_at": assistant_at}
@@ -1023,7 +1029,9 @@ class TurnPipeline:
             from cbs.steward import run_steward
             run_steward(self, turn_id, judge)
         if event_sink and self.config.early.notify and self.store.forming_notice(turn_id):
-            event_sink('self_forming', {'turn_id': turn_id})
+            from cbs.note_scenes import forming_notice_target
+            event_sink('self_forming', {'turn_id': turn_id,
+                                       'target': forming_notice_target(self.store, self.character, turn_id)})
         if timeline := current_timeline.get():
             timeline.mark("maintenance_end")
             self.store.merge_timeline(turn_id, timeline.snapshot())

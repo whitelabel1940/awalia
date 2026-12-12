@@ -20,7 +20,8 @@ def test_open_domain_guidance_and_judge_selection(character):
     packet = assemble_packet(character, judge)
     domain = packet["touched_domains"][0]
     assert domain["status"] == "open"
-    assert "昔からそうだったと語らない" in domain["guidance"]
+    assert "過去の具体的な行動歴や固定された主義は断定しない" in domain["guidance"]
+    assert "変わりうる余地を残した自己認識は自然に語ってよい" in domain["guidance"]
     assert [s["id"] for s in domain["judge_relevant_signatures"]] == ["sig_sorting"]
     assert len(packet["signatures"]) == 8
     assert packet["length_hint"] == character.expression.voice.length["expand_when"]
