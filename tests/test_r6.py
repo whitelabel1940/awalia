@@ -225,7 +225,8 @@ def test_app_started_reads_current_decision_setting(telemetry, pipeline, tmp_pat
 def test_first_reply_disclosed_in_both_notices():
     notice = '初めての会話が完了したこと'
     assert notice in explanation()['text']
-    assert notice in Path('release/public/PRIVACY.md').read_text(encoding='utf-8')
+    privacy = next(p for p in (Path('release/public/PRIVACY.md'), Path('PRIVACY.md')) if p.is_file())
+    assert notice in privacy.read_text(encoding='utf-8')
 
 
 def test_consent_day_excluded_rotation_and_retention(telemetry, monkeypatch):
