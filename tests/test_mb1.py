@@ -46,7 +46,7 @@ def test_disconnected_send_and_concurrent_duplicate_share_a_saved_turn(pipeline,
             await app(scope, receive, observe)
 
         transport = httpx.ASGITransport(app=observe_duplicate)
-        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
             data = {"content": "こんにちは", "request_id": "send-1"}
             first = asyncio.create_task(client.post(stream, json=data))
             try:

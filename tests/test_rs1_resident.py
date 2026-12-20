@@ -29,7 +29,7 @@ def test_hidden_opening_defers_then_records_even_when_silent(pipeline, start, en
     pipeline.config.autonomy.quiet_end_hour = end
     pipeline.config.autonomy.idle_nudge = True
     app = create_app(pipeline, resident_token='test-owner', settings_dir=pipeline.store.path.parent)
-    with TestClient(app, client=('127.0.0.1', 1)) as client:
+    with TestClient(app, base_url='http://127.0.0.1', client=('127.0.0.1', 1)) as client:
         with clock.at(quiet):
             sid = pipeline.store.create_session('fixture')['id']
             body = {'session_id': sid, 'after_turn_id': 0, 'background': True}

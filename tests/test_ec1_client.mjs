@@ -5,7 +5,7 @@ import {readFileSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 const require=createRequire(import.meta.url),{JSDOM}=require('../.tmp/m9b_dom/node_modules/jsdom');
-const dom=new JSDOM(readFileSync(new URL('../cbs/web/static/index.html',import.meta.url),'utf8'),{url:'https://unit.invalid/#note/partner',runScripts:'outside-only'});
+const dom=new JSDOM(readFileSync(new URL('../cbs/web/static/index.html',import.meta.url),'utf8'),{url:'http://localhost/#note/partner',runScripts:'outside-only'});
 for(const key of ['window','document','location','localStorage','history'])globalThis[key]=dom.window[key];
 window.scrollTo=()=>{};
 const catalog=JSON.parse(execFileSync(fileURLToPath(new URL('../.venv/Scripts/python.exe',import.meta.url)),['-c','import json; from cbs.look import field_catalog; print(json.dumps(field_catalog()))'],{encoding:'utf8'}));

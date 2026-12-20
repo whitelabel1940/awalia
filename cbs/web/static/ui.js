@@ -1,5 +1,5 @@
 import {preference} from './theme.js';
-import {desktopHeaders,isResident} from './resident.js';
+import {desktopHeaders,isResident,isRemoteClient} from './resident.js';
 export const $ = id => document.getElementById(id);
 export function node(tag, text, className) {
   const e = document.createElement(tag);
@@ -9,7 +9,7 @@ export function node(tag, text, className) {
   return e;
 }
 
-export const displayDefaults = {split_replies:true,delay_user:false,read_seconds:1.2,typing_seconds:2.5,user_delay_seconds:1,bubble_max_seconds:1.5,split_min_chars:50,split_three_chars:140};
+export const displayDefaults = {split_replies:true,delay_user:false,read_seconds:0.6,typing_seconds:1.3,user_delay_seconds:1,bubble_max_seconds:1.5,split_min_chars:50,split_three_chars:140};
 // Boundaries are purely typographic. Keep every character, including whitespace.
 export function replyParts(text, enabled=true, limits=displayDefaults) {
   if(!enabled||[...text].length<(limits.split_min_chars??displayDefaults.split_min_chars))return [text];
@@ -98,8 +98,9 @@ export async function api(path, body, method = 'POST', signal) {
   return data;
 }
 export function apiError(data) {
+  if(data.remote_auth_required===true)window.dispatchEvent(new window.Event('awalia-remote-auth-required'));
   return Object.assign(new Error(data.message || (typeof data.detail === 'string' ? data.detail : '入力を確認してください。')),
-    {kind:data.kind,provider:data.provider,status_code:data.status_code,link:data.link});
+    {kind:data.kind,provider:data.provider,status_code:data.status_code,link:data.link,remoteAuthRequired:data.remote_auth_required===true});
 }
 const failureLinks = new Set(['https://openrouter.ai/settings/credits','https://openrouter.ai/settings/keys',
   'https://platform.openai.com/settings/organization/billing','https://console.anthropic.com/settings/billing','https://aistudio.google.com/',
@@ -113,7 +114,11 @@ export function failureText(parent, error) {
     parent.append(' ',a);
   }
 }
-export function report(error) { failureText($('error'),error); $('error').hidden = false; }
+export function report(error) {
+  const host=$('error');
+  if(!host||error.remoteAuthRequired||host.closest('.remote-locked'))return;
+  failureText(host,error);host.hidden=false;
+}
 export function action(parent, text, fn, primary = false) {
   const b = node('button', text, `btn${primary ? ' primary' : ''}`); b.type = 'button';
   b.onclick = async () => {
@@ -153,7 +158,7 @@ export function shell(active = 'talk', name = '') {
     const symbol=icon(symbolName);symbol.classList.add('nav-icon'); symbol.setAttribute('aria-hidden','true'); a.append(symbol,node('span',label));
     if(id === active) a.setAttribute('aria-current','page'); nav.append(a);
   }
-  if (preference('dev') === 'true') { const a=node('a','開発者画面'); a.href=`/dev${partnerId ? '?character='+encodeURIComponent(partnerId) : ''}`; a.className='dev-link'; nav.append(a); }
+  if (!isRemoteClient() && preference('dev') === 'true') { const a=node('a','開発者画面'); a.href=`/dev${partnerId ? '?character='+encodeURIComponent(partnerId) : ''}`; a.className='dev-link'; nav.append(a); }
   if(name) { const p=node('div',undefined,'partner'); p.append(face(name,'neutral',['neutral']),node('span',name)); nav.append(p); }
 }
 export function plainMarkdown(text) {

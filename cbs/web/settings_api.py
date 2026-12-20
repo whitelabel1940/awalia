@@ -106,6 +106,15 @@ def remember_partner(data_dir, character_id):
             atomic_write(path, toml_text(overlay(previous, {"character": {"id": character_id}})))
 
 
+def public_photo_settings(pipeline):
+    from cbs.photos import vision_status
+    values = vision_status(pipeline.config)
+    values['accepted_types'] = ['image/png', 'image/jpeg', 'image/webp']
+    with pipeline.store.connect() as db:
+        values['notice_seen'] = bool(db.execute('SELECT 1 FROM photo_notice').fetchone())
+    return values
+
+
 def install_settings(app, pipeline, pipelines, data_dir, selected):
     from cbs.web.requests_api import install_requests
     install_requests(app, selected)
@@ -143,12 +152,9 @@ def install_settings(app, pipeline, pipelines, data_dir, selected):
         values["keys"] = {p: "set" if key_set(cfg, p) else "unset" for p in providers if key_env(cfg, p)}
         values["ai_ready"] = all(provider == "local" or not key_env(cfg, provider) or key_set(cfg, provider)
                                  for provider in [RoutingLLMClient(cfg)._split(getattr(cfg.models, role))[0] for role in ("actor", "judge", "steward", "embedding")])
-        from cbs.photos import vision_status
-        values['photos'] = vision_status(cfg)
+        values['photos'] = public_photo_settings(pipeline)
         from cbs.stt import stt_status
         values['stt_status'] = {**stt_status(cfg, installer=app.state.stt_installer), 'notice_seen': app.state.stt_notice}
-        with pipeline.store.connect() as db:
-            values['photos']['notice_seen'] = bool(db.execute('SELECT 1 FROM photo_notice').fetchone())
         values["connection_verified"] = app.state.connection_verified()
         values['voice_setup_done'] = app.state.voice_setup_done()
         values['knowing_available'] = True

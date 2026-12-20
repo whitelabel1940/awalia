@@ -215,7 +215,7 @@ def test_app_started_reads_current_decision_setting(telemetry, pipeline, tmp_pat
     app = create_app(pipeline, settings_dir=tmp_path)
     web = TestClient(app)
     t = app.state.telemetry
-    for date, decision in [('2026-11-04', 'openrouter/google/gemini-decision-1'), ('2026-11-05', '')]:
+    for date, decision in [('2026-11-04', 'openrouter/google/gemini-decision-2'), ('2026-11-05', '')]:
         with clock.at(date + 'T10:00:00+09:00'):
             assert web.put('/api/settings', json={'llm': {'mode': 'simple'}, 'simple': {'decision': decision}}).status_code == 200
             t.app_started()

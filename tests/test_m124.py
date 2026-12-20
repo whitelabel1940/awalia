@@ -19,7 +19,7 @@ def test_face_owner_only_and_saved_expression_order(pipeline, monkeypatch):
     pipeline.store.add_turn(sid, '表情待ち', '返答', {}, created_at='2026-10-22', expression=None)
     app = create_app(pipeline, resident_token=TOKEN)
     before = len(pipeline.client.calls)
-    with TestClient(app, client=('127.0.0.1', 1)) as client:
+    with TestClient(app, base_url='http://127.0.0.1', client=('127.0.0.1', 1)) as client:
         assert client.get('/api/resident/face').status_code == 403
         assert client.get('/api/resident/face', headers={'X-Awalia-Desktop': 'wrong'}).status_code == 403
         with clock.at('2026-10-21T12:00:00+09:00'):

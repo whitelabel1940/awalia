@@ -636,5 +636,5 @@ class Store(MemoryStore, InterestStore, AspectStore, AutonomyStore, StorageStore
         with self.connect() as connection:
             row = connection.execute("INSERT INTO model_versions (character_id, base_version, diff_json, rationale, episode_refs_json, created_at) "
                                      "VALUES (?, ?, ?, ?, '[]', ?)", (character.model.character_id, character.model.version,
-                                     json.dumps({"invalidate": invalid}), f"revert {version_id}", now()))
+                                     dump_trace({"invalidate": invalid}), f"revert {version_id}", now()))
         return row.lastrowid

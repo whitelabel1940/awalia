@@ -34,7 +34,7 @@ async function start(actor,judge){
   void onboardingAI(root);await tick();await next();await next();choose('設定のしかた','key');await next();choose('AI の組み合わせ','custom');await next();
   model('会話',actor);await next();model('返事の確認',judge);await next();
 }
-const g='gemini/gemini-decision-1',o='openrouter/google/gemini-decision-1';
+const g='gemini/gemini-decision-2',o='openrouter/google/gemini-decision-2';
 for(const [actor,judge,values,selected]of [
   ['gemini','openai',[g,''],g],['openai','openrouter',[o,''],o],
   ['gemini','openrouter',[g,o,''],o],['openrouter','gemini',[g,o,''],g],
@@ -74,8 +74,8 @@ async function showShelf(){
 }
 let decision=await showShelf();
 assert.equal(decision.value,o);
-assert.match(decision.options[0].textContent,/速さ優先（おすすめ）/);
-assert.match(decision.options[1].textContent,/費用おさえめ.*約 3 割安く.*2〜3 秒/);
+assert.match(decision.options[0].textContent,/速さ優先（おすすめ）.*Gemini Decision 2/);
+assert.match(decision.options[1].textContent,/費用おさえめ.*返事の確認と同じ AI/);
 async function selectDecision(value){decision.value=value;decision.dispatchEvent(new window.Event('change'));await tick();}
 await selectDecision('');
 assert.deepEqual(calls.at(-1),{path:'/api/settings',method:'PUT',body:{simple:{decision:''}}});
@@ -85,8 +85,7 @@ assert.deepEqual(calls.at(-1),{path:'/api/settings',method:'PUT',body:{simple:{d
 assert(root.textContent.includes('場面の読み取り: '+o));
 cfg.llm.zdr_only=true;decision=await showShelf();
 assert.equal(decision.value,o);
-assert(root.textContent.includes('専用モデルを使わず「返事の確認と同じ AI」で動きます。'));
-assert(root.textContent.includes('場面の読み取り: 返事の確認と同じ AI'));
+assert(root.textContent.includes('場面の読み取り: '+o));
 await selectDecision('');
 root.replaceChildren();void onboardingAI(root,{settingsEntry:true});await tick();
 const summary=title=>[...root.querySelectorAll('.summary-row')].find(r=>r.firstChild.textContent===title);

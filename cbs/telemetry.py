@@ -22,7 +22,7 @@ ONBOARDING_ORDER = tuple('''welcome ai method oauth combination kind actor role-
 bringing profile import world partner-fields user-fields now likes now-question course scenes scenes-question
 open-style depth depth-question life life-question more more-question checks review confirmation review-wait
 look look-style look-profile look-face look-hair look-outfit look-confirm look-sheet look-single look-faces
-look-cover look-cover-import voice voice-autoplay voice-engine voice-download voice-method voice-description
+look-cover look-cover-import voice voice-autoplay voice-engine voice-download voice-method voice-preset voice-description
 voice-reference voice-url voice-model voice-name voice-style voice-confirm voice_input input-model
 input-download input-device input-options input-confirm export export-trial export-options export-confirm done
 entry-summary entry-actor entry-custom'''.split())

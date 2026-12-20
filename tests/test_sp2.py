@@ -9,7 +9,7 @@ import pytest
 
 from cbs.config import load_config
 from cbs.stt_download import HaasInstaller
-from cbs.tts import ASSET, LEGACY_ASSET, RELEASE, TTSError, verified_archive
+from cbs.tts import ASSET, SPEECH_VERSION, TTSError, speech_asset, verified_archive
 from cbs.tts_download import ARCHIVE_BYTES, SpeechInstaller
 
 HTTPClient = httpx.Client
@@ -22,16 +22,11 @@ def package(content):
     return output.getvalue()
 
 
-def test_pinned_release():
-    assert RELEASE.endswith('/v0.9.4')
-    assert ASSET == 'speech-0.9.4-windows-x64-vulkan.zip'
-
-
 def test_legacy_playback_explicit_upgrade_reuses_models_and_preserves_old_install(tmp_path, monkeypatch):
     import cbs.tts_download as downloads
     old, new = package(b'old fake'), package(b'new fake')
     (tmp_path / 'speech.zip').write_bytes(old)
-    old_sums = hashlib.sha256(old).hexdigest() + '  ' + LEGACY_ASSET
+    old_sums = hashlib.sha256(old).hexdigest() + '  ' + speech_asset('0.8.8')
     (tmp_path / 'SHA256SUMS').write_text(old_sums)
     (tmp_path / 'speech.zip.part').write_bytes(b'legacy partial, incompatible with the new release')
     calls = []
@@ -51,12 +46,13 @@ def test_legacy_playback_explicit_upgrade_reuses_models_and_preserves_old_instal
     local = HaasInstaller(tmp_path, load_config(data_dir=tmp_path))
     assert local.plan('haas-ja')['engine_update'] and not local.plan('haas-ja')['ready']
     # Cancellation or an incomplete new download leaves old playback usable.
-    (tmp_path / 'v0.9.4').mkdir()
-    (tmp_path / 'v0.9.4' / 'speech.zip.part').write_bytes(new[:10])
+    target = tmp_path / f'v{SPEECH_VERSION}'
+    target.mkdir()
+    (target / 'speech.zip.part').write_bytes(new[:10])
     assert verified_archive(tmp_path, allow_download=False) == exe
-    (tmp_path / 'v0.9.4' / 'speech.zip.part').unlink()
+    (target / 'speech.zip.part').unlink()
     installed = verified_archive(tmp_path)
-    assert installed == tmp_path / 'v0.9.4' / 'bin' / 'speech.exe'
+    assert installed == target / 'bin' / 'speech.exe'
     assert installed.read_bytes() == b'new fake' and exe.read_bytes() == b'old fake'
     assert (tmp_path / 'speech.zip').read_bytes() == old
     assert (tmp_path / 'SHA256SUMS').read_text() == old_sums
@@ -71,7 +67,7 @@ def test_legacy_playback_explicit_upgrade_reuses_models_and_preserves_old_instal
     assert model.read_bytes() == b'existing model'
     installed.write_bytes(b'tampered')
     assert verified_archive(tmp_path, allow_download=False).read_bytes() == b'new fake'
-    (tmp_path / 'v0.9.4' / 'speech.zip').write_bytes(b'bad archive')
+    (target / 'speech.zip').write_bytes(b'bad archive')
     with pytest.raises(TTSError, match='チェックサム'):
         verified_archive(tmp_path, allow_download=False)
 

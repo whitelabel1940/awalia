@@ -23,7 +23,7 @@ def make_app(pipeline, **kwargs):
 def test_shutdown_requires_loopback_and_owner(pipeline, host, token):
     called = []
     app = make_app(pipeline, resident_token=TOKEN, shutdown=lambda: called.append(True))
-    with TestClient(app, client=(host, 12345)) as client:
+    with TestClient(app, base_url='http://127.0.0.1', client=(host, 12345)) as client:
         headers = {'X-Awalia-Desktop': token}
         assert client.get('/api/resident/health', headers=headers).status_code == 403
         assert client.post('/api/resident/shutdown', headers=headers).status_code == 403
@@ -32,7 +32,7 @@ def test_shutdown_requires_loopback_and_owner(pipeline, host, token):
 
 
 def test_browser_server_has_no_shutdown_channel(pipeline):
-    with TestClient(make_app(pipeline), client=('127.0.0.1', 1)) as client:
+    with TestClient(make_app(pipeline), base_url='http://127.0.0.1', client=('127.0.0.1', 1)) as client:
         assert client.post('/api/resident/shutdown', headers=HEADERS).status_code == 403
 
 
@@ -52,7 +52,7 @@ def test_shutdown_finishes_extract_and_backup_before_lifespan_returns(pipeline, 
     def run():
         try:
             with ThreadPoolExecutor() as pool:
-                with TestClient(app, client=('127.0.0.1', 12345)) as client:
+                with TestClient(app, base_url='http://127.0.0.1', client=('127.0.0.1', 12345)) as client:
                     assert client.get('/api/resident/health', headers=HEADERS).json() == {'ready': True}
                     def extract():
                         saving.set()
@@ -90,7 +90,7 @@ def test_shutdown_finishes_extract_and_backup_before_lifespan_returns(pipeline, 
 
 def test_idle_only_setting_requires_desktop_and_shared_switch_works_in_browser(pipeline):
     app = make_app(pipeline, resident_token=TOKEN)
-    with TestClient(app, client=('127.0.0.1', 12345)) as client:
+    with TestClient(app, base_url='http://127.0.0.1', client=('127.0.0.1', 12345)) as client:
         assert 'idle_nudge' not in client.get('/api/settings').json()['autonomy']
         assert 'resident_opening_delay_seconds' not in client.get('/api/settings').json()['autonomy']
         cfg = client.get('/api/settings', headers=HEADERS).json()

@@ -39,7 +39,8 @@ def install_stt(app, pipeline, selected, data_dir):
                 return
             try:
                 model = pipeline.config.models.stt or ''
-                if model.startswith('local/') and model[6:] in installer.config.stt.local_models and installer.plan(model[6:])['ready']:
+                plan = installer.plan(model[6:]) if model.startswith('local/') and model[6:] in installer.config.stt.local_models else None
+                if plan and plan.get('runtime_ready', plan['ready']):
                     if server.process is not None:  # First use starts it; later checks restart an exited child.
                         server.start(installer, model[6:])
                 else:

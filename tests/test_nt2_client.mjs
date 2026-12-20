@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 
 const require=createRequire(import.meta.url),{JSDOM}=require('../.tmp/m9b_dom/node_modules/jsdom');
 const dom=new JSDOM(readFileSync(new URL('../cbs/web/static/index.html',import.meta.url),'utf8'),{
-  url:'https://unit.invalid/#note',runScripts:'outside-only',
+  url:'http://localhost/#note',runScripts:'outside-only',
 });
 for(const key of ['window','document','location','history','localStorage'])globalThis[key]=dom.window[key];
 let topScrolls=0;
@@ -25,9 +25,10 @@ const note={name:'ソラ',today_haru:'旧画面の文',activities:[{title:'旧�
     entry(latest,'12:00','world_activity','窓の灯りがきれいだった。',card('夜の図書室',[{title:'月の地図'}],true)),
     entry(latest,'11:00',null,'なんだかほっとした。',null,'thinking','conversation'),
     entry(earlier,'22:00','browse_shopping','こんな形もあるんだ。',card('かばん',[{title:'布のかばん',observed_at:`${earlier}T22:00:00+09:00`,uri:'javascript:alert(1)'}])),
+    entry(earlier,'21:00','research',null,card('カードだけの調べもの',[{title:'参考資料'}])),
     entry('2026-11-16','09:00',null,'先週の独り言',null,'neutral','gap'),
   ],
-  timeline_weeks:[{week_start:'2026-11-23',count:6,loaded:true},{week_start:'2026-11-16',count:1,loaded:true},{week_start:old,count:1,loaded:false}],
+  timeline_weeks:[{week_start:'2026-11-23',count:7,loaded:true},{week_start:'2026-11-16',count:1,loaded:true},{week_start:old,count:1,loaded:false}],
   life_details:[{id:1,content:'朝は窓を開ける。'}],now_summary:'調べものを始めた。',
   books:[{title:'物語',author:'作者',read_count:2,chunk_count:7}],interests:[{topic:'散歩'}],
   self_forming:[{label:'散歩について',summary:'歩くと気持ちが落ち着く。',scenes:[{id:7,text:'公園を歩くと落ち着く。',dates:[earlier],evidence:[]}]}],
@@ -77,10 +78,12 @@ checkTab(0,'#note');
 const [current,preloaded,archive]=panel().querySelectorAll('.timeline-week');
 assert(current.open&&!preloaded.open&&!archive.open);
 const days=[...current.querySelectorAll('.timeline-day')];
-assert.deepEqual(days.map(d=>[d.querySelector('.timeline-day-head').textContent,d.open]),[['11月25日（水） · 5件',true],['11月24日（火） · 1件',false]]);
+assert.deepEqual(days.map(d=>[d.querySelector('.timeline-day-head').textContent,d.open]),[['11月25日（水） · 5件',true],['11月24日（火） · 2件',false]]);
 const posts=[...current.querySelectorAll('.timeline-post')];
 assert.equal(current.querySelectorAll('.timeline-kind').length,0);
-assert.deepEqual(posts.map(post=>Boolean(post.querySelector('.timeline-card'))),[false,true,true,true,false,true]);
+assert.deepEqual(posts.map(post=>Boolean(post.querySelector('.timeline-card'))),[false,true,true,true,false,true,true]);
+assert.equal(posts[6].querySelector('.timeline-text'),null);
+assert.equal(posts[6].querySelector('.timeline-card-title').textContent,'カードだけの調べもの');
 assert.match(posts[0].querySelector('.face img').src,/\/looks\/fixture\/smile\?/);
 assert.match(posts[4].querySelector('.face img').src,/\/looks\/fixture\/thinking\?/);
 assert.equal(posts[0].querySelector('.timeline-meta strong').textContent,'ソラ');

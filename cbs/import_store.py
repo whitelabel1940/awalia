@@ -3,7 +3,7 @@ from contextlib import contextmanager
 import json
 
 from cbs import clock
-from cbs.storage import compact_trace, dump_trace
+from cbs.storage import TRACE_COLUMNS, compact_trace, dump_trace, pack_trace
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS import_batches (
@@ -54,11 +54,17 @@ class ImportStore:
         names = []
         try:
             for table in JOURNALED:
-                cols = list(db.execute(f'PRAGMA table_info({table})'))
+                cols = [c['name'] for c in db.execute(f'PRAGMA table_info({table})')]
                 def row(alias):
-                    return 'json_object(' + ','.join(f"'{c['name']}'," +
-                        (f"CASE WHEN {alias}.{c['name']} IS NULL THEN NULL ELSE hex({alias}.{c['name']}) END"
-                         if c['name'] == 'embedding' else (f'trace_text({alias}.{c["name"]})' if c['name'] == 'trace_json' else f'{alias}.{c["name"]}')) for c in cols) + ')'
+                    fields = []
+                    for column in cols:
+                        value = f'{alias}.{column}'
+                        if column == 'embedding':
+                            value = f'CASE WHEN {value} IS NULL THEN NULL ELSE hex({value}) END'
+                        elif column in TRACE_COLUMNS:
+                            value = f'trace_text({value})'
+                        fields.extend((f"'{column}'", value))
+                    return 'json_object(' + ','.join(fields) + ')'
                 for op in ('INSERT', 'UPDATE'):
                     name = f'im_{table}_{op}'
                     names.append(name)
@@ -155,6 +161,8 @@ class ImportStore:
                             restored = bytes.fromhex(value) if col == 'embedding' and value is not None else value
                             if col == 'trace_json':
                                 restored = dump_trace(json.loads(restored))
+                            elif col in TRACE_COLUMNS:
+                                restored = pack_trace(restored)
                             db.execute(f'UPDATE {table} SET {col}=? WHERE {where}', [restored,*keys])
                         for later in db.execute('SELECT * FROM import_changes WHERE id>? AND batch_id<>? AND table_name=? AND before_json IS NOT NULL', (change['id'],batch_id,table)).fetchall():
                             old = json.loads(later['before_json'])

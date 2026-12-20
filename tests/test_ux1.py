@@ -12,11 +12,11 @@ def test_display_defaults_persistence_and_no_llm(pipeline, tmp_path):
     settings = tmp_path / 'settings'
     with TestClient(create_app(pipeline, settings_dir=settings, work_root=tmp_path/'work')) as client:
         values = client.get('/api/settings').json()['display']
-        assert values == dict(split_replies=True, delay_user=False, read_seconds=1.2,
-                              typing_seconds=2.5, user_delay_seconds=1.0, bubble_max_seconds=1.5,
+        assert values == dict(split_replies=True, delay_user=False, read_seconds=0.6,
+                              typing_seconds=1.3, user_delay_seconds=1.0, bubble_max_seconds=1.5,
                               split_min_chars=50, split_three_chars=140)
         calls = len(pipeline.client.calls)
-        values.update(split_replies=False, delay_user=True, read_seconds=.4, bubble_max_seconds=.7)
+        values.update(split_replies=False, delay_user=True, read_seconds=.4, typing_seconds=2.5, bubble_max_seconds=.7)
         assert client.put('/api/settings', json={'display': values}).status_code == 200
         assert client.get('/api/settings').json()['display'] == values
         assert load_config(data_dir=settings).display.model_dump() == values

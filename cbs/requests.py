@@ -1,5 +1,6 @@
 """Versioned partner adjustments. All semantic decisions belong to Extract/Check."""
 import json
+from typing import Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict
@@ -7,6 +8,7 @@ from pydantic import BaseModel, ConfigDict
 from cbs import clock
 
 FIELDS = {'first_person': '一人称', 'second_person': '呼び方', 'user_name': 'あなたの名前', 'register': '口調', 'length': '返事の長さ'}
+LINE_KINDS = ('prefer', 'avoid')
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS request_versions (
  id INTEGER PRIMARY KEY, character_id TEXT NOT NULL,
@@ -27,6 +29,7 @@ class RequestOperation(BaseModel):
     id: str | None = None
     field: str | None = None
     text: str = ''
+    kind: Literal['prefer', 'avoid'] = 'prefer'
     explicit_conflict: bool = False
     reason: str = ''
 
@@ -63,6 +66,14 @@ def _text(value, limit):
     return value.strip()
 
 
+def _load_request_state(raw):
+    state = json.loads(raw)
+    state['fields'].setdefault('user_name', '')
+    for line in state['lines']:
+        line.setdefault('kind', 'prefer')
+    return state
+
+
 def _reverse_import_state(current, before, after):
     """Reverse unchanged imported values; preserve later independent edits."""
     restored = json.loads(json.dumps(current))
@@ -87,8 +98,7 @@ class RequestStore:
     def _request_state(self, db, character):
         row = db.execute('SELECT * FROM request_versions WHERE character_id=? ORDER BY id DESC LIMIT 1',
                          (character.model.character_id,)).fetchone()
-        state = json.loads(row['state_json']) if row else base_state(character)
-        state['fields'].setdefault('user_name', '')
+        state = _load_request_state(row['state_json']) if row else base_state(character)
         if 'initial_import_fields' in state:
             state['fields'] = {**base_state(character)['fields'],
                                **{k: state['fields'][k] for k in state['initial_import_fields']}}
@@ -119,8 +129,7 @@ class RequestStore:
             if undo:
                 if row is None:
                     raise ValueError('戻せる版はありません。')
-                state = json.loads(row['before_json'])
-                state['fields'].setdefault('user_name', '')
+                state = _load_request_state(row['before_json'])
             else:
                 # Older clients omit the newly optional name; preserve its current value.
                 fields = {'user_name': before['fields'].get('user_name', ''), **fields}
@@ -132,15 +141,20 @@ class RequestStore:
                 old = {l['id']: l for l in before['lines']}
                 seen, saved = set(), []
                 for line in lines:
-                    if set(line) - {'id', 'text'}:
+                    if set(line) - {'id', 'text', 'kind'}:
                         raise ValueError('お願いの欄を確認してください。')
+                    kind = line.get('kind', 'prefer')
+                    if kind not in LINE_KINDS:
+                        raise ValueError('お願いの種類を確認してください。')
                     ref = line.get('id')
                     if ref is not None and (ref not in old or ref in seen):
                         raise ValueError('お願いのIDを確認してください。')
                     text = _text(line.get('text'), config.max_line_chars)
                     seen.add(ref)
-                    saved.append(old[ref] if ref in old and old[ref]['text'] == text else
-                                 {'id': ref or uuid4().hex, 'text': text, 'source': 'settings'})
+                    if ref in old and old[ref]['text'] == text and old[ref]['kind'] == kind:
+                        saved.append(old[ref])
+                    else:
+                        saved.append({'id': ref or uuid4().hex, 'text': text, 'kind': kind, 'source': 'settings'})
                 state = {'fields': fields, 'lines': saved}
                 if 'initial_import_fields' in before:
                     state['initial_import_fields'] = list(dict.fromkeys(before['initial_import_fields'] +
@@ -181,21 +195,21 @@ class RequestStore:
                     if op.id is not None or op.field is not None:
                         raise ValueError('追加のID・欄名・件数が不正です。')
                     text = _text(op.text, config.max_line_chars)
-                    if source == 'import' and any(line['text'] == text for line in state['lines']):
+                    if source == 'import' and any(line['text'] == text and line['kind'] == op.kind for line in state['lines']):
                         continue
                     if len(state['lines']) >= config.max_lines:
                         raise ValueError('追加のID・欄名・件数が不正です。')
-                    state['lines'].append({'id': uuid4().hex, 'text': text, 'source': source, 'source_turn': turn_id})
-                    notice = 'お願いとして覚えました'
+                    state['lines'].append({'id': uuid4().hex, 'text': text, 'kind': op.kind, 'source': source, 'source_turn': turn_id})
+                    notice = 'やめてほしいこととして覚えました' if op.kind == 'avoid' else 'お願いとして覚えました'
                 elif op.operation == 'replace':
                     target = next((l for l in state['lines'] if l['id'] == op.id), None)
                     if target is None or op.field is not None or not op.explicit_conflict or not op.reason.strip():
                         raise ValueError('既存IDと明示的な食い違いの判断が必要です。')
                     text = _text(op.text, config.max_line_chars)
-                    if target['text'] == text:
+                    if target['text'] == text and target['kind'] == op.kind:
                         continue
-                    target.update(text=text, source=source, source_turn=turn_id)
-                    notice = 'お願いを書き換えました'
+                    target.update(text=text, kind=op.kind, source=source, source_turn=turn_id)
+                    notice = 'やめてほしいことを書き換えました' if op.kind == 'avoid' else 'お願いを書き換えました'
                 elif op.operation == 'set_field':
                     if op.field not in FIELDS or op.id is not None:
                         raise ValueError('話し方の欄名が不正です。')
@@ -226,12 +240,12 @@ class RequestStore:
         if not imported:
             return
         latest = db.execute('SELECT * FROM request_versions WHERE character_id=? ORDER BY id DESC LIMIT 1', (character_id,)).fetchone()
-        before, after, current = (json.loads(r) for r in (imported['before_json'], imported['state_json'], latest['state_json']))
+        before, after, current = (_load_request_state(r) for r in (imported['before_json'], imported['state_json'], latest['state_json']))
         # A later batch must not restore values from an already cancelled batch.
         # Rebase in memory, retaining every historical version unchanged.
         for older in db.execute("SELECT v.* FROM request_versions v JOIN request_imports i ON i.version_id=v.id JOIN import_batches b ON b.id=i.batch_id WHERE v.character_id=? AND v.id<? AND b.status='undone' ORDER BY v.id DESC",
                                 (character_id, imported['id'])):
-            before = _reverse_import_state(before, json.loads(older['before_json']), json.loads(older['state_json']))
+            before = _reverse_import_state(before, _load_request_state(older['before_json']), _load_request_state(older['state_json']))
         restored = _reverse_import_state(current, before, after)
         if restored != current:
             db.execute('INSERT INTO request_versions (character_id,state_json,before_json,source,notices_json,created_at) VALUES (?,?,?,?,?,?)',

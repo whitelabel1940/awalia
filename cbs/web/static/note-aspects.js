@@ -71,7 +71,7 @@ function showPreview(parent,draft,available,refresh,trigger){
   (selected.find(item=>!item.checked.disabled)?.checked||close).focus();
 }
 
-export function noteAspects(parent,aspects,refresh){
+export function noteAspects(parent,aspects,refresh,{readOnly=false}={}){
   const card=node('section',undefined,'card set');
   card.append(node('h3','考え方と話し方のくせ'));
   const available={};
@@ -81,8 +81,10 @@ export function noteAspects(parent,aspects,refresh){
     const items=aspects?.[key]||[];
     available[kind]=Math.max(0,(aspects?.limits?.[kind]??limit)-items.length);
     for(const item of items){
-      const row=node('div',undefined,'note-entry'),controls=node('div',undefined,'row');
-      row.append(node('p',item.content),controls);section.append(row);
+      const row=node('div',undefined,'note-entry');
+      row.append(node('p',item.content));section.append(row);
+      if(readOnly)continue;
+      const controls=node('div',undefined,'row');row.append(controls);
       action(controls,'直す',()=>editor(row,label,item.content,async content=>{
         await api(`${route}/${item.id}`,{content},'PUT');await refresh();
       },controls));
@@ -91,12 +93,16 @@ export function noteAspects(parent,aspects,refresh){
         await api(`${route}/${item.id}`,{},'DELETE');await refresh();
       });
     }
-    const controls=node('div',undefined,'row');section.append(controls);
-    action(controls,'書き足す',()=>editor(section,label,'',async content=>{
-      await api(route,{kind,content});await refresh();
-    },controls)).disabled=!available[kind];
+    if(!readOnly){
+      const controls=node('div',undefined,'row');section.append(controls);
+      action(controls,'書き足す',()=>editor(section,label,'',async content=>{
+        await api(route,{kind,content});await refresh();
+      },controls)).disabled=!available[kind];
+    }
     card.append(section);
   }
+  parent.append(card);
+  if(readOnly)return;
   const controls=node('div',undefined,'row');
   const pending=node('span','候補を探しています…','small muted');pending.setAttribute('role','status');pending.hidden=true;
   const trigger=action(controls,'設定や会話から見つける',async()=>{
@@ -107,5 +113,5 @@ export function noteAspects(parent,aspects,refresh){
       showPreview(card,draft,available,refresh,trigger);
     }finally{pending.hidden=true;}
   });
-  controls.append(pending);card.append(controls);parent.append(card);
+  controls.append(pending);card.append(controls);
 }

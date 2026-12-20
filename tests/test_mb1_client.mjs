@@ -76,7 +76,8 @@ globalThis.fetch=async(path,options={})=>{
   const url=new URL(path,location.href),route=url.pathname,body=options.body?JSON.parse(options.body):null;
   calls.push({route,body,character:url.searchParams.get('character_id'),method:options.method});
   if(route==='/api/partner')return json({partner:{id:'yuki',name:'ユキ'}});
-  if(route==='/api/settings')return json(cfg);
+  if(route==='/api/remote/status')return json({remote:true,enabled:true,approved:true});
+  if(route==='/api/remote/client-config')return json(cfg);
   if(route==='/api/look')return json({expressions:[]});
   if(route==='/api/sessions')return json([{id:'session'}]);
   if(route==='/api/sessions/session/turns')return json(saved);

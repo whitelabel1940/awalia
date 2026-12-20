@@ -233,7 +233,6 @@ def create_app(pipeline=None, *, character_id=None, db_path=None, characters_roo
     install_reading(app, selected)
     from cbs.web.bootstrap_api import install_bootstrap
     install_bootstrap(app, pipeline, get_pipeline, characters_root, work_root)
-    app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
     @app.middleware("http")
     async def revalidate_static(request, call_next):
@@ -256,17 +255,23 @@ def create_app(pipeline=None, *, character_id=None, db_path=None, characters_roo
         return response
 
     @app.get("/")
-    def index():
-        return page('index.html')
+    @app.get("/static/index.html", include_in_schema=False)
+    def index(request: Request):
+        return page('index.html', remote=request.state.remote)
 
-    def page(name):
-        if not app.state.first_run:
+    app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+    def page(name, *, remote=False):
+        if not app.state.first_run and not remote:
             return FileResponse(STATIC / name)
         from fastapi.responses import HTMLResponse
         text = (STATIC / name).read_text(encoding='utf-8')
-        text = text.replace('</head>', '<link rel="stylesheet" href="/static/first-run.css"></head>', 1)
-        text = text.replace('</title>', ' · お試し</title>', 1)
-        text = text.replace('<body>', '<body><aside class="trial-banner" role="status">お試し — 記録は通常の環境と別に保存されます。</aside>', 1)
+        if app.state.first_run:
+            text = text.replace('</head>', '<link rel="stylesheet" href="/static/first-run.css"></head>', 1)
+            text = text.replace('</title>', ' · お試し</title>', 1)
+            text = text.replace('<body>', '<body><aside class="trial-banner" role="status">お試し — 記録は通常の環境と別に保存されます。</aside>', 1)
+        if remote:
+            text = text.replace('<html lang="ja">', '<html lang="ja" data-remote-client>', 1)
         return HTMLResponse(text, headers={'Cache-Control': 'no-store'})
 
     app.state.render_page = page
@@ -473,14 +478,16 @@ def create_app(pipeline=None, *, character_id=None, db_path=None, characters_roo
     from cbs.web.aspects_api import install_aspects
     install_aspects(app, selected)
     install_settings(app, pipeline, pipelines, settings_dir or pipeline.store.path.parent, selected)
+    from cbs.web.engines_api import install_engines
+    install_engines(app, app.state.settings_dir)
     install_look(app, selected, get_pipeline, characters_root)
     install_stream(app, selected, MessageInput)
     from cbs.web.photos_api import install_photos
     install_photos(app, selected)
 
     @app.get('/api/note')
-    def note(pipeline=Depends(selected)):
-        return {**public_note(pipeline), 'share_enabled': not app.state.first_run}
+    def note(request: Request, pipeline=Depends(selected)):
+        return {**public_note(pipeline), 'share_enabled': not (app.state.first_run or request.state.remote)}
 
     def note_week_end(week):
         from datetime import date, timedelta
@@ -517,4 +524,6 @@ def create_app(pipeline=None, *, character_id=None, db_path=None, characters_roo
             raise HTTPException(404, '日記が見つかりません。')
         return {'saved':True}
 
+    from cbs.web.remote_api import install_remote
+    install_remote(app, data_dir, selected)
     return app

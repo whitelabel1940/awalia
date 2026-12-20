@@ -63,7 +63,8 @@ const read=name=>readFileSync(new URL(name,import.meta.url),'utf8');
 assert(read('../cbs/web/static/wizard.js').includes('onWelcome:welcomeRestore'));
 // The notice is read (and consumed) only once the chat screen is up, never during 「はじめに」.
 const user=read('../cbs/web/static/user.js');
-assert(user.includes("ready=true;await view();void restoreNoticeOnTalk()"));assert(user.includes("['note','settings','news'].includes(tab))return;"));
+assert.match(user,/ready=true;await view\(\);\s*if\(remote\)return;\s*void restoreNoticeOnTalk\(\)/);
+assert(user.includes("['note','settings','news'].includes(tab))return;"));
 assert.equal(user.match(/showRestoreNotice\(/g).length,1);
 assert(read('../cbs/web/static/backup.js').includes('restoreEntry(section,'));
 assert(read('../cbs/web/static/screens.css').includes('.restore-settings input{box-sizing:border-box;max-width:100%'));

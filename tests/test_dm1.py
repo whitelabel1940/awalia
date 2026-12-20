@@ -114,7 +114,7 @@ def test_today_uses_four_am_and_excludes_episodes_fully_in_recent(pipeline, rece
         retrieved = retrieve(pipeline, '話題', recent)
 
     assert {m['ref'] for m in retrieved if m.get('retrieval_reason') == 'today'} == {at_four, overlap}
-    assert all(m['ref'] not in {prior, archived} for m in retrieved)
+    assert all(m['ref'] not in {prior, archived} or m.get('retrieval_reason') == 'landmark' for m in retrieved)
     assert any(m['ref'] == full and 'retrieval_reason' not in m for m in retrieved)
     [tagged_overlap] = [m for m in retrieved if m['ref'] == overlap]
     assert (tagged_overlap['similarity'], tagged_overlap['strength'], tagged_overlap['rank']) == (1, .5, 1)

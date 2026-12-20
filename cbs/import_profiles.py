@@ -126,8 +126,9 @@ def review_about(pipeline, text):
                   for i, f in enumerate(output.facts)]
     for item in output.requests:
         op = item.request
+        label = 'やめてほしいこと' if op.field is None and op.kind == 'avoid' else FIELDS.get(op.field, 'お願い')
         candidates.append({'id': str(len(candidates)), 'content': op.text, 'quote': item.quote,
-                           'destination': 'request', 'destination_label': FIELDS.get(op.field, 'お願い'),
+                           'destination': 'request', 'destination_label': label,
                            'request': op.model_dump(), 'request_version': requests['version']})
     token = uuid4().hex
     with pipeline.store.connect() as db:

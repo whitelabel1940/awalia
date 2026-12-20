@@ -28,9 +28,9 @@ const detached=node('div');let cancel=replyBubbles(detached,long,{...displayDefa
 assert.equal(detached.children.length,1);advance(199);assert.equal(detached.children.length,1);advance(1);assert.equal(detached.children.length,2);cancel();advance(1000);assert.equal(detached.children.length,2);
 replyBubbles(detached,long,displayDefaults);assert.equal(detached.textContent,long);assert.equal(detached.children.length,3);
 let painted;const wait=waitingPresentation(displayDefaults,{paint:state=>painted={...state}});
-advance(1199);assert(!painted.read&&!painted.typing);advance(1);assert(painted.read);advance(1299);assert(!painted.typing);advance(1);assert(painted.typing);wait.finish();advance(9999);assert(!painted.typing);
+advance(599);assert(!painted.read&&!painted.typing);advance(1);assert(painted.read);advance(699);assert(!painted.typing);advance(1);assert(painted.typing);wait.finish();advance(9999);assert(!painted.typing);
 const failed=waitingPresentation(displayDefaults,{paint:state=>painted={...state}});failed.finish();advance(5000);assert(!painted.read&&!painted.typing,'failed requests cancel all indicators');
-const fast=waitingPresentation({...displayDefaults,delay_user:true},{paint:state=>painted={...state}});assert(!painted.user);fast.finish(true);assert(painted.user&&!painted.read);advance(2199);assert(!painted.read);advance(1);assert(painted.read);advance(5000);assert(!painted.typing);
+const fast=waitingPresentation({...displayDefaults,delay_user:true},{paint:state=>painted={...state}});assert(!painted.user);fast.finish(true);assert(painted.user&&!painted.read);advance(1599);assert(!painted.read);advance(1);assert(painted.read);advance(5000);assert(!painted.typing);
 
 let stream,openingResolve,audioCalls=0;
 const cfg={display:{...displayDefaults},ai_ready:true,connection_verified:true,tts:{enabled:true,autoplay:true},early:{notify:true},autonomy:{opening:'normal'}};
@@ -57,20 +57,23 @@ openingResolve(response({speak:true,turn_id:1,assistant_text:long,assistant_at:'
 assert.equal(document.querySelectorAll('[data-turn-id="1"] .reply-bubbles>.text').length,1,'greeting starts immediately');advance(3000);await tick();
 assert.equal(document.querySelectorAll('[data-turn-id="1"] .reply-bubbles>.text').length,3);
 const baseAudio=audioCalls;
-send('こんにちは');await tick();assert(!document.querySelector('.mine').hidden);assert(!document.querySelector('.read-receipt'));assert(!document.querySelector('.thinking'));
+send('こんにちは');await tick();assert(!document.querySelector('.mine.arrive').hidden);assert(!document.querySelector('.read-receipt'));assert(!document.querySelector('.thinking'));
 event('delta',{text:'CHECK前の非公開本文'});event('stage',{stage:'checking'});await tick();assert(!document.body.textContent.includes('CHECK前'));
-advance(1200);assert.equal(document.querySelector('.read-receipt').textContent,'既読');assert(!document.querySelector('.thinking'));
-advance(1300);assert.equal(document.querySelector('.typing-dots').textContent,'…');assert.equal(document.querySelector('.typing-dots').getAttribute('aria-hidden'),'true');
+advance(599);assert(!document.querySelector('.read-receipt'));advance(1);assert.equal(document.querySelector('.read-receipt.arrive').textContent,'既読');assert(!document.querySelector('.thinking'));
+advance(699);assert(!document.querySelector('.typing-dots'));advance(1);assert.equal(document.querySelector('.typing-dots').textContent,'…');assert.equal(document.querySelector('.typing-dots').getAttribute('aria-hidden'),'true');
 assert(document.querySelector('.thinking img').src.includes('/thinking'));assert(document.querySelector('.thinking [aria-live=polite]').textContent.includes('ソラ'));
 await view();assert.equal(document.querySelectorAll('.thinking').length,1,'restoring view preserves timer state');assert.equal(document.querySelectorAll('.mine').length,1);
+assert(document.querySelector('.mine .read-receipt'));assert(!document.querySelector('.mine.arrive,.read-receipt.arrive'));
 reply(2);await tick();assert(!document.querySelector('.thinking'));assert(!$('send').disabled);assert.equal(document.querySelectorAll('[data-turn-id="2"] .reply-bubbles>.text').length,1);
+assert(document.querySelector('[data-turn-id="2"].arrive'));
 assert.equal(audioCalls-baseAudio,1,'whole turn autoplay only once');
 advance(3000);await tick();assert.equal(document.querySelectorAll('[data-turn-id="2"] .reply-bubbles>.text').length,3);assert.equal(audioCalls-baseAudio,1);
 event('self_forming',{turn_id:2});event('expression',{turn_id:2,expression:'smile'});await tick();
 assert.equal(audioCalls-baseAudio,1,'expression must not replay an already spoken reply');
 assert.equal(document.querySelectorAll('[data-turn-id="2"] .forming-notice').length,1);assert(document.querySelector('[data-turn-id="2"] img').src.includes('/smile'));
 stream.close();await tick();await view();assert.equal(document.querySelectorAll('[data-turn-id="2"] .reply-bubbles>.text').length,3,'history is already fully displayed');
-send('早い返答');await tick();reply(3,'すぐに届いたね。');await tick();stream.close();await tick();assert(![...document.querySelectorAll('.mine')].at(-1).querySelector('.read-receipt'));advance(1199);assert(![...document.querySelectorAll('.mine')].at(-1).querySelector('.read-receipt'));advance(1);assert([...document.querySelectorAll('.mine')].at(-1).querySelector('.read-receipt'));advance(5000);assert(!document.querySelector('.thinking'),'fast response never shows late typing');
+assert(!document.querySelector('.mine.arrive,.read-receipt.arrive,[data-turn-id="2"].arrive'));
+send('早い返答');await tick();reply(3,'すぐに届いたね。');await tick();stream.close();await tick();assert(![...document.querySelectorAll('.mine')].at(-1).querySelector('.read-receipt'));advance(599);assert(![...document.querySelectorAll('.mine')].at(-1).querySelector('.read-receipt'));advance(1);assert([...document.querySelectorAll('.mine')].at(-1).querySelector('.read-receipt.arrive'));advance(5000);assert(!document.querySelector('.thinking'),'fast response never shows late typing');
 cfg.display.delay_user=true;await view();send('遅らせる投稿');await tick();assert([...document.querySelectorAll('.mine')].at(-1).hidden);assert(stream,'request starts before the visual delay');
 advance(999);assert([...document.querySelectorAll('.mine')].at(-1).hidden);advance(1);assert(![...document.querySelectorAll('.mine')].at(-1).hidden);
 reply(4,long,true);await tick();const previous=audioCalls;event('expression',{turn_id:4,expression:'smile'});await tick();assert.equal(audioCalls,previous+1);advance(5000);await tick();assert.equal(audioCalls,previous+1);
@@ -79,5 +82,9 @@ cfg.display.split_replies=true;await view();send('早く届いて投稿の遅延
 // Theme variables, wrapping and OS motion preference are shared by all characters.
 const css=readFileSync(new URL('../cbs/web/static/screens.css',import.meta.url),'utf8');
 assert(css.includes('@media(prefers-reduced-motion:reduce){.typing-dots{animation:none}}'));
+assert.match(css,/prefers-reduced-motion:reduce\)\{\.arrive,\.mine\.arrive,\.read-receipt\.arrive\{animation:none\}/);
+assert(css.includes('.arrive{animation:arrive .45s ease-out both}'));
+assert(css.includes('.mine.arrive{animation:send-arrive .22s ease-out both}'));
+assert(css.includes('.read-receipt.arrive{animation:read-fade .25s ease-out both}'));
 assert(css.includes('overflow-wrap:anywhere'));assert(css.includes('min-width:0'));assert(css.includes('--bubble:'));
 console.log('PASS UX1 DOM: exact clocks, read/typing, fast reply, Check boundary, split/history/off, greeting, tab restoration, user delay, original-turn notices/expression, whole-reply autoplay and motion/theme/phone CSS');

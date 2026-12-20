@@ -27,7 +27,7 @@ def stt_status(config, *, installer=None, require_key=True):
             return {'enabled': False, 'reason': 'ローカルの文字起こしモデルを選んでください。'}
         if installer:
             plan = installer.plan(bare)
-            if not plan['ready']:
+            if not plan.get('runtime_ready', plan['ready']):
                 return {'enabled': False, 'reason': '設定から取得してください。' + plan['reason']}
     elif provider not in {'openai', 'openrouter', 'gemini'} or not config.stt.candidates.get(full, False):
         return {'enabled': False, 'reason': 'このモデルの音声入力対応は未確認です。文字起こしの設定を選び直してください。'}
@@ -105,7 +105,8 @@ class HaasServer:
             if self.identity == identity and self.process and self.process.poll() is None:
                 return
             self._stop()
-            if not installer.plan(choice)['ready']:
+            plan = installer.plan(choice)
+            if not plan.get('runtime_ready', plan['ready']):
                 raise LLMError('設定からローカルの文字起こしモデルを取得してください。')
             try:
                 exe, model, device = installer.verify(choice)

@@ -429,12 +429,14 @@ class Research:
             attempted = True
             record = dict(row)
             cfg = self.config().model_copy(deep=True)
-            model = record['judge_model'] if record['live_used'] == 'decision' else record['decision_model'] or decision_model(cfg)
+            use_decision = record['live_used'] == 'judge'
+            model = (record['decision_model'] or decision_model(cfg)) if use_decision else record['judge_model']
             from cbs.config import key_set
+            from cbs.decision import skip_reason
             provider = model.partition('/')[0]
             from cbs.llm import FakeLLMClient, RoutingLLMClient
             original = self.client()
-            unavailable = not model or (record['live_used'] == 'judge' and provider == 'openrouter' and cfg.llm.zdr_only)
+            unavailable = not model or (use_decision and skip_reason(cfg, model=model) is not None)
             if not isinstance(original, FakeLLMClient) and not unavailable:
                 unavailable = not key_set(cfg, provider)
             if unavailable:
@@ -458,7 +460,7 @@ class Research:
                         raise UpkeepStopped()
                     first = False
                 self.guard(model)
-            result = evaluate(self.db, record, cfg, client, model, decision=record['live_used'] == 'judge', guard=guard)
+            result = evaluate(self.db, record, cfg, client, model, decision=use_decision, guard=guard)
             if self.stop.is_set():
                 return False
             with self.db.connect() as db:
@@ -505,13 +507,13 @@ class Research:
 
 
 def decision_model(config):
-    from cbs.config import key_set
+    from cbs.config import GEMINI_DECISION_MODEL, OPENROUTER_DECISION_MODEL, key_set
     if config.models.decision:
         return config.models.decision
     if key_set(config, 'gemini'):
-        return 'gemini/gemini-decision-1'
+        return GEMINI_DECISION_MODEL
     if key_set(config, 'openrouter'):
-        return 'openrouter/google/gemini-decision-1'
+        return OPENROUTER_DECISION_MODEL
     return ''
 
 

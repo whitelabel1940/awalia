@@ -3,10 +3,37 @@ import {summaryRow,returnToSettings} from './settings-entry.js';
 import {api,node,field,select,action,face,partnerId,setLookVersion} from './ui.js';
 import {sequence,explanation,chapters,choiceCards,notice,onboardingChrome} from './onboarding.js';
 import {newLook,mountLook,saveLook,applyLookDraft,lookPayload,lookSnapshot,lookFieldsEmpty,applyLookDescription} from './look-editor.js';
-import {voiceSettings,stopVoice} from './voice.js';
+import {voiceSettings,voiceModelLabels,stopVoice} from './voice.js';
 import {embeddingDownload} from './embedding-download.js';
 import {defaultSTTModel,sttSettingsFields} from './stt.js';
 import {backupSettings} from './backup.js';
+
+const prefetchedOpenings=new Set();
+async function prefetchOpening(cid){
+  if(!cid||prefetchedOpenings.has(cid))return;
+  prefetchedOpenings.add(cid);
+  const pendingKey='awalia.opening_pending';
+  let pending;
+  try{
+    const sessions=await api('/api/sessions');
+    for(const session of sessions){
+      if(partnerId!==cid||(await api(`/api/sessions/${session.id}/turns`)).length)return;
+    }
+    if(partnerId!==cid)return;
+    const session=sessions[0]||await api('/api/sessions',{});
+    if(partnerId!==cid)return;
+    // The wizard may unload after the server saves the greeting but before it receives the response.
+    pending=JSON.stringify({partner:cid,session_id:session.id,at:Date.now()});
+    try{window.sessionStorage?.setItem(pendingKey,pending);}catch{}
+    const result=await api('/api/proactive/opening',{session_id:session.id,after_turn_id:0});
+    if(partnerId===cid&&result.speak&&result.turn_id){
+      try{window.sessionStorage?.setItem('awalia.opening_greeted',JSON.stringify({partner:cid,turn_id:result.turn_id,at:Date.now()}));}catch{}
+    }
+  }catch{/* The talk screen can still request its opening. */}
+  finally{
+    try{if(pending&&window.sessionStorage?.getItem(pendingKey)===pending)window.sessionStorage.removeItem(pendingKey);}catch{}
+  }
+}
 
 // Every write uses saved-partner settings; the partner is already usable.
 export async function onboardingFinishing(parent,{name,secondPartner=false,course,onBack,settingsEntry,lookOnly=false,lookState,describe=false,coverOnly=false,onLookDone}={}){
@@ -15,6 +42,7 @@ export async function onboardingFinishing(parent,{name,secondPartner=false,cours
   const settings=async()=>cfg??=await api('/api/settings');
   const saveInput=()=>api('/api/settings',{stt:{auto_send:cfg.stt.auto_send,max_seconds:cfg.stt.max_seconds,silence_seconds:cfg.stt.silence_seconds,device:cfg.stt.device},...(cfg.llm.mode==='simple'?{simple:{stt:sttModel}}:{models:{stt:sttModel}})},'PUT');
   const nextAfterVoice=secondPartner?'done':'voice_input';
+  const voiceMethodPage=()=>({preset:'voice-preset',clone:'voice-reference',design:voice?.canDesign()?'voice-description':'voice-confirm'})[voice?.method()]||'voice-description';
   async function voiceStep(skipped){
     stopVoice();await api('/api/setup/voice-step',{skipped});voiceStepDone=true;voiceSkipped=skipped;return nextAfterVoice;
   }
@@ -62,10 +90,10 @@ export async function onboardingFinishing(parent,{name,secondPartner=false,cours
     model:'サーバーで使うモデル名です。サーバーの説明書にあります。決まっていなければ空のままで進めます。',
     name:'サーバーが用意している声の名前です（例: alloy）。サーバーの説明書にあります。',
     style:'声の調子を指示文でサーバーへ渡すかどうかです。分からなければ「付けない」のままで進めます。'};
-  const voicePage=(step,title,next)=>({id:'voice-'+step,chapter:'声',render:async p=>{
+  const voicePage=(step,title,next)=>({id:'voice-'+step,chapter:'声',onExit:stopVoice,render:async p=>{
     p.append(node('h2',title));
     if(externalHelp[step])p.append(node('p',externalHelp[step],'muted'));
-    const editor=await ensureVoice();p.append(voiceHost);editor.renderStep(voiceHost,step);
+    const editor=await ensureVoice();if(step==='method'&&editor.ready())await editor.refreshCapabilities();p.append(voiceHost);editor.renderStep(voiceHost,step);
     if(externalHelp[step]&&!settingsEntry){
       p.append(node('p','音声サーバーを用意していなければ、ローカルモデルでこのパソコンだけで声を作れます。','muted'));
       action(p,'ローカルモデルに戻る',()=>flow.go('voice-engine')).classList.add('quiet');
@@ -112,10 +140,11 @@ export async function onboardingFinishing(parent,{name,secondPartner=false,cours
     {...copy('voice','声',async()=>{await settings();cfg.tts.enabled=true;cfg.tts.autoplay_proactive=false;return 'voice-autoplay';},'声の設定をする',()=>voiceStep(true)),skipLabel:'あとで'},
     voicePage('autoplay','返事を自動で読み上げる？',()=> 'voice-engine'),
     voicePage('engine','声のエンジン',async()=>cfg.tts.engine==='external'?'voice-url':voice.ready()?'voice-method':'voice-download'),
-    {...voicePage('download','声に必要なものを取得する',()=> 'voice-method'),pending:true,enter:async({active,body,setReady})=>{
+    {...voicePage('download','声に必要なものを取得する',async()=>{await voice.refreshCapabilities();return 'voice-method';}),pending:true,enter:async({active,body,setReady})=>{
       const update=()=>{if(!active()||!body.isConnected)return;setReady(voice.ready());if(!voice.ready())setTimeout(update,750);};update();
     }},
-    voicePage('method','声の作り方',()=>voice.method()==='clone'?'voice-reference':'voice-description'),
+    voicePage('method','声の作り方',voiceMethodPage),
+    voicePage('preset','用意された声から選ぶ',()=>voice.checkPreset()?'voice-confirm':false),
     voicePage('description','声の説明',()=> 'voice-confirm'),
     voicePage('reference','見本の声（参照音声）',()=> 'voice-confirm'),
     voicePage('url','外部の音声サーバー URL',()=> 'voice-model'),
@@ -150,7 +179,7 @@ export async function onboardingFinishing(parent,{name,secondPartner=false,cours
         p.append(node('p',`見た目や声${secondPartner?'':'・バックアップ'}は、あとから「設定」でいつでも整えられます。`,'small muted'));
         action(p,'今すぐ見た目・声も整える',()=>{finishingDeferred=false;return flow.go('look');}).classList.add('quiet');
       }
-    },next:()=> 'done'}
+    },enter:()=>{if(!settingsEntry&&!lookOnly)void prefetchOpening(partnerId);},next:()=> 'done'}
   ];
   if(settingsEntry){
     onboardingChrome();await settings();const initial=JSON.stringify({model:cfg.models.stt||'',device:cfg.stt.device});sttModel=cfg.models.stt||'';
@@ -158,7 +187,16 @@ export async function onboardingFinishing(parent,{name,secondPartner=false,cours
     const summary={id:'entry-summary',chapter:settingsEntry==='voice'?'声':'声で入力',pending:true,backAction:()=>{stopVoice();returnToSettings(settingsEntry);},label:settingsEntry==='voice'?'この声で決める':'この方法で決める',render:p=>{
       p.append(node('h2',settingsEntry==='voice'?'今の声':'今の文字起こしの方法'));const list=node('div',undefined,'onboarding-summary');p.append(list);
       const row=(title,value,id)=>summaryRow(list,title,value,()=>flow.go(id));
-      if(settingsEntry==='voice'){const {voice:v,references,ready}=voice.summary();row('音声のエンジン',cfg.tts.engine==='external'?'外部の音声サーバー':'ローカルモデル（speech.cpp）','voice-engine');row('使うモデル（取得状態）',cfg.tts.engine==='external'?(cfg.tts.model||'外部のサービス'):`${({auto:'自動（GPUならq8、CPUならq4）',q8_0:'q8',q4_k:'q4'})[cfg.tts.local_model||'auto']||cfg.tts.local_model} · ${ready?'取得済み':'未取得'}`,cfg.tts.engine==='external'?'voice-model':'voice-download');row('声の作り方',v.mode==='clone'?'参照音声':'説明','voice-method');row(v.mode==='clone'?'参照音声':'声の説明',v.mode==='clone'?`${references.length}本・合計 ${references.reduce((n,c)=>n+c.seconds,0).toFixed(1)}秒`:v.description,v.mode==='clone'?'voice-reference':'voice-description');summaryRow(list,'試し聞き',voice.previewed()?'試聴済み':'まだ聞いていません',()=>flow.go('voice-confirm'),'声を確かめる');}
+      if(settingsEntry==='voice'){
+        const {voice:v,references,ready,presetLabel}=voice.summary(),external=cfg.tts.engine==='external';
+        row('音声のエンジン',external?'外部の音声サーバー':'ローカルモデル（speech.cpp）','voice-engine');
+        row('使うモデル（取得状態）',external?(cfg.tts.model||'外部のサービス'):`${voiceModelLabels[cfg.tts.local_model||'auto']||cfg.tts.local_model} · ${ready?'取得済み':'未取得'}`,external?'voice-model':'voice-download');
+        row('声の作り方',({preset:'用意された声',clone:'参照音声',design:'説明'})[v.mode],'voice-method');
+        if(v.mode==='preset')row('選んだ声',presetLabel||'未選択','voice-preset');
+        else if(v.mode==='clone')row('参照音声',`${references.length}本・合計 ${references.reduce((n,c)=>n+c.seconds,0).toFixed(1)}秒`,'voice-reference');
+        else row('声の説明',v.description,'voice-description');
+        summaryRow(list,'試し聞き',voice.previewed()?'試聴済み':'まだ聞いていません',()=>flow.go('voice-confirm'),'声を確かめる');
+      }
       else {row('文字起こしの方法（モデル）',!sttModel?'未設定':sttModel==='local/haas-ja'?'ローカルモデル（Haas-ja）':modelLabel(sttModel,cfg,'stt'),'input-model');summaryRow(list,'取得状態',sttModel.startsWith('local/')?'未取得':'サービスを使います',()=>flow.go('input-download'));row('使う装置',({auto:'自動（おすすめ）',gpu:'GPU',cpu:'CPU'})[cfg.stt.device||'auto']||cfg.stt.device,'input-device');}
     },enter:async({body,setReady})=>{body.nextElementSibling.querySelector('button').textContent='設定に戻る';if(settingsEntry==='voice')setReady(voice.snapshot()!==initialVoice&&voice.previewed()&&voice.ready());else {const changed=JSON.stringify({model:sttModel,device:cfg.stt.device})!==initial;if(sttModel.startsWith('local/')){const host=node('div');host.hidden=true;body.append(host);const download=embeddingDownload(host,()=>sttModel,{endpoint:'/api/stt',parameters:()=>({device:cfg.stt.device||'auto'}),onReady:()=>{const row=[...body.querySelectorAll('.summary-row')].find(r=>r.firstChild.textContent==='取得状態');if(row)row.children[1].firstChild.textContent='取得済み';setReady(changed);}});await download.refresh();}else setReady(changed&&!!cfg.stt.candidates?.[sttModel]&&cfg.keys[sttModel.split('/')[0]]==='set');}},next:async()=>{if(settingsEntry==='voice'){await voice.decide();stopVoice();}else await saveInput();returnToSettings(settingsEntry,true);return false;}};
     const selected=screens.filter(s=>s.id.startsWith(settingsEntry==='voice'?'voice-':'input-'));
@@ -191,7 +229,10 @@ export async function onboardingFinishing(parent,{name,secondPartner=false,cours
     if(screen.explanation)return {current:1,total:1};
     let route=filtered.filter(s=>s.chapter===screen.chapter&&!s.explanation).map(s=>s.id);
     if(screen.chapter==='見た目'){route=route.filter(id=>id!=='look-describe');if(look?.ownedImages)route=['look-faces','look-cover-import'];else if(!look?.singlePath)route=route.filter(id=>id!=='look-single');}
-    if(screen.chapter==='声')route=['voice-autoplay','voice-engine',...(cfg?.tts.engine==='external'?['voice-url','voice-model','voice-name','voice-style']:[...(!voice?.ready()?['voice-download']:[]),'voice-method',voice?.method()==='clone'?'voice-reference':'voice-description']),'voice-confirm'];
+    if(screen.chapter==='声'){
+      const method=voiceMethodPage();
+      route=['voice-autoplay','voice-engine',...(cfg?.tts.engine==='external'?['voice-url','voice-model','voice-name','voice-style']:[...(!voice?.ready()?['voice-download']:[]),'voice-method',...(method==='voice-confirm'?[]:[method])]),'voice-confirm'];
+    }
     if(screen.chapter==='声で入力')route=['input-model',...(sttModel?.startsWith('local/')?['input-device']:[]),'input-options','input-confirm'];
     if(screen.chapter==='バックアップ')route=cfg?.backup_status.trial?['export-trial']:['export-options','export-confirm'];
     return {current:Math.max(1,route.indexOf(screen.id)+1),total:route.length};

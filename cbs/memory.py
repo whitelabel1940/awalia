@@ -3,6 +3,7 @@ from cbs.storage import dump_trace
 from cbs.llm.cost import for_step
 from cbs.timing import embed as timed_embed, span
 from datetime import date, timedelta
+from hashlib import sha256
 from cbs.storage import pack_vector, unpack_vector, EmbeddingModelMismatch
 import json
 import math
@@ -192,16 +193,42 @@ def today_episodes(memories, recent, limit):
 
 def private_memory_exclusions(store, character_id):
     """Return episode and job IDs barred from memory context by D3."""
-    blocked_episodes = {
-        f['source_episode'] for f in store.list_user_facts(character_id, current_only=False)
-        if f.get('private') and not f.get('allow_mention') and f.get('source_episode') is not None
-    }
     with store.connect() as db:
+        private_sources = db.execute(
+            "SELECT character_id,source_episode,private,private_category,mention_override,status FROM user_facts "
+            "WHERE character_id=? AND private=1 AND source_episode IS NOT NULL", (character_id,))
+        blocked_episodes = {r['source_episode'] for r in private_sources if not store.fact_policy(r, db)['allow_mention']}
         blocked_jobs = {r[0] for r in db.execute(
             "SELECT DISTINCT j.id FROM memory_jobs j "
             "JOIN situations p ON p.character_id=? AND p.private=1 AND p.turn_id IS NOT NULL "
             "WHERE p.turn_id BETWEEN j.first_turn AND j.last_turn", (character_id,))}
     return blocked_episodes, blocked_jobs
+
+
+def _blocked_memory_ids(episodes, blocked_episodes, blocked_jobs):
+    return blocked_episodes | {m['id'] for m in episodes if m.get('job_id') in blocked_jobs}
+
+
+def landmark_memories(episodes, digests, blocked_ids):
+    """Pick important episodes across months, then the highest-ranked digests."""
+    def priority(m):
+        return bool(m.get('pinned')), float(m.get('importance') or 0), int(m.get('recall_count') or 0), m['id']
+
+    ranked = sorted((m for m in episodes if m['id'] not in blocked_ids
+                     and (m.get('pinned') or (m.get('importance') or 0) >= .4)),
+                    key=priority, reverse=True)
+    by_month, remainder = {}, []
+    for m in ranked:
+        month = clock.parse(m.get('started_at') or m['created_at']).strftime('%Y-%m')
+        if month in by_month:
+            remainder.append(m)
+        else:
+            by_month[month] = m
+    picked = (list(by_month.values()) + remainder)[:3]
+    digests = sorted((d for d in digests if blocked_ids.isdisjoint(d.get('episode_ids') or ())),
+                     key=lambda d: (bool(d.get('pinned')), float(d.get('importance') or 0),
+                                    d.get('month') or '', d['id']), reverse=True)[:2]
+    return [('memory', m) for m in picked] + [('digest', d) for d in digests]
 
 
 def today_packet_memories(store, character_id, memories, recent, *, limit, exclude_ids=(), current=None):
@@ -275,6 +302,96 @@ def timed_turn(turn):
             "date_lookup": clock.calendar(turn["created_at"])}
 
 
+def attach_episode_excerpts(store, character_id, memory_episodes, *, recent=(), judge=None,
+                            candidate_memories=(), max_episodes=2, max_turns=6,
+                            max_utterance_chars=220, max_episode_chars=1800):
+    if not memory_episodes or min(max_episodes, max_turns, max_utterance_chars, max_episode_chars) <= 0:
+        return
+    blocked_episodes, blocked_jobs = private_memory_exclusions(store, character_id)
+    allowed_refs = {u.ref for u in judge.memory_use
+                    if u.relevant_now == 'yes' and u.private_topic_current == 'yes'} if judge else set()
+    allowed_episodes = {m.get('source_episode') for m in candidate_memories
+                        if m['ref'].startswith('fact:') and m['ref'] in allowed_refs}
+    shown_turns = {t['id'] for t in recent if t.get('id') is not None}
+    exclude_shown = f"AND t.id NOT IN ({','.join('?' for _ in shown_turns)})" if shown_turns else ''
+    eligible = [m for m in memory_episodes if m.get('job_id') not in blocked_jobs
+                and (m['id'] not in blocked_episodes or m['id'] in allowed_episodes)]
+    with store.connect() as db:
+        for m in eligible[:max_episodes]:
+            if not (m.get('conversation_id') and m.get('started_at') and m.get('ended_at')):
+                continue
+            # Bound the rows and text read from SQLite, keeping the first and most recent turns.
+            rows = db.execute(f"""
+                WITH eligible AS (
+                    SELECT t.id FROM turns t LEFT JOIN memory_jobs j ON j.id=?
+                    WHERE t.conversation_id=? AND t.status='completed'
+                      AND julianday(t.created_at)>=julianday(?)
+                      AND julianday(COALESCE(t.assistant_at,t.created_at))<=julianday(?)
+                      AND (j.id IS NULL OR t.id BETWEEN j.first_turn AND j.last_turn)
+                      AND NOT EXISTS (SELECT 1 FROM situations p WHERE p.character_id=? AND p.turn_id=t.id AND p.private=1)
+                      AND NOT EXISTS (SELECT 1 FROM photo_redacted_turns p WHERE p.id=t.id)
+                      {exclude_shown}
+                ), picked AS (
+                    SELECT MIN(id) AS id FROM eligible
+                    UNION SELECT id FROM (SELECT id FROM eligible ORDER BY id DESC LIMIT ?)
+                )
+                SELECT substr(t.user_text,1,?) AS user, substr(t.assistant_text,1,?) AS assistant
+                FROM picked JOIN turns t ON t.id=picked.id ORDER BY t.id ASC
+                """, (m.get('job_id'), m['conversation_id'], m['started_at'], m['ended_at'],
+                      character_id, *shown_turns, max_turns - 1, max_utterance_chars, max_utterance_chars)).fetchall()
+            excerpts = []
+            remaining = max_episode_chars
+            for i, row in enumerate(rows):
+                budget = remaining // (len(rows) - i)
+                user, assistant = row['user'] or '', row['assistant'] or ''
+                user = user[:max(budget // 2, budget - len(assistant))]
+                assistant = assistant[:budget - len(user)]
+                remaining -= len(user) + len(assistant)
+                excerpts.append({'user': user, 'assistant': assistant})
+            if excerpts:
+                m['excerpts'] = excerpts
+
+
+def related_past_memories(pipeline, context, *, limit=2, min_days=14):
+    feeling = ((context.get('feeling') or {}).get('sentence') or '')[:120]
+    events = [' '.join((e.get(k) or '')[:60] for k in ('topic', 'summary'))
+              for e in context.get('life_events', [])[:4]]
+    impressions = [' '.join((e.get(k) or '')[:60] for k in ('summary', 'impression'))
+                   for e in context.get('recent_impressions', [])[:3]]
+    turns = [' '.join((t.get(k) or '')[:120] for k in ('user_text', 'assistant_text'))
+             for t in reversed(context.get('today_turns', [])[-4:])]
+    query = '\n'.join(part.strip() for part in [feeling, *events, *impressions, *turns] if part.strip())[:1200]
+    if not query or limit <= 0:
+        return []
+
+    store, cid = pipeline.store, pipeline.config.character.id
+    episodes = store.list_memory_episodes(cid)
+    blocked_ids = _blocked_memory_ids(episodes, *private_memory_exclusions(store, cid))
+    today = clock.today()
+    cutoff, month = today - timedelta(days=min_days), today.strftime('%Y-%m')
+    candidates = [('memory', m) for m in episodes if m['embedding'] is not None and m['id'] not in blocked_ids
+                  and clock.local_date(episode_timestamp(m)) < cutoff]
+    candidates += [('digest', d) for d in store.list_monthly_digests(cid) if d['embedding'] is not None
+                   and d['month'] < month and blocked_ids.isdisjoint(d['episode_ids'])]
+    if not candidates:
+        return []
+    vector = optional_query_vector(pipeline, query, role='query', purpose='self_reflection')
+    if vector is None:
+        return []
+    scored = [(cosine(vector, unpack_vector(m['embedding'])), kind, m) for kind, m in candidates]
+    threshold = max(.45, sum(s for s, _, _ in scored) / len(scored) + .05) if len(scored) >= 4 else .50
+    result = []
+    for score, kind, m in sorted(scored, key=lambda row: row[0], reverse=True)[:limit]:
+        if score < threshold:
+            break
+        entry = {'ref': f"{kind}:{m['id']}", 'time': timed_memory(m)['time'],
+                 'summary': m['summary'][:180], 'details': m['details'][:240]}
+        if kind == 'memory' and (impression := (m.get('impression') or '').strip()):
+            entry['impression'] = impression[:200]
+        result.append(entry)
+    return result
+
+
 @span('user_retrieval')
 def retrieve(pipeline, text, recent):
     from cbs.config import archived_margin
@@ -283,10 +400,15 @@ def retrieve(pipeline, text, recent):
     interests = pipeline.store.list_interests(pipeline.config.character.id)
     foreground = {i['id'] for i in sorted((i for i in interests if i['status'] != 'fading'),
                                         key=lambda i: (-salience(i), i['id']))[:6]}
-    episodes = pipeline.store.list_memory_episodes(pipeline.config.character.id)
+    cid = pipeline.config.character.id
+    episodes = pipeline.store.list_memory_episodes(cid)
+    digests = pipeline.store.list_monthly_digests(cid)
+    blocked_ids = _blocked_memory_ids(episodes, *private_memory_exclusions(pipeline.store, cid)) if episodes or digests else set()
+    # A digest cannot be used once one of its sources is barred from memory context.
+    digests = [d for d in digests if blocked_ids.isdisjoint(d['episode_ids'])]
     groups = (("memory", episodes),
-              ("fact", pipeline.store.list_user_facts(pipeline.config.character.id, current_only=True)),
-              ("digest", pipeline.store.list_monthly_digests(pipeline.config.character.id)),
+              ("fact", pipeline.store.list_user_facts(cid, current_only=True)),
+              ("digest", digests),
               ("interest", [i for i in interests if i['id'] not in foreground]))
     from cbs.knowing import candidates as understanding_candidates
     if not any(items for _, items in groups):
@@ -363,6 +485,19 @@ def retrieve(pipeline, text, recent):
             ref = f'memory:{episode_id}'
             candidates_by_ref[ref] = {**timed_memory(memory), 'ref': ref, 'retrieval_reason': 'today'}
         candidates = list(candidates_by_ref.values())
+    landmarks = landmark_memories(episodes, digests, blocked_ids)
+    if landmarks:
+        candidates_by_ref = {m['ref']: m for m in candidates}
+        similarities = {f"{kind}:{m['id']}": score for kind, m, score in scored if kind in ('memory', 'digest')}
+        for kind, m in landmarks:
+            ref = f"{kind}:{m['id']}"
+            if ref in candidates_by_ref:
+                candidates_by_ref[ref]['landmark'] = True
+            else:
+                entry = {**timed_memory(m), 'ref': ref, 'retrieval_reason': 'landmark', 'landmark': True}
+                if ref in similarities:
+                    entry['similarity'] = similarities[ref]
+                candidates.append(entry)
     pipeline.store.require_embedding_model()
     candidates.extend(understanding_candidates(pipeline, vector))
     return Retrieved(candidates, query_vectors=query_vectors)
@@ -382,15 +517,16 @@ def enqueue_pending(pipeline, retry=False):
         submit(pipeline.store, finish_memory_followups, pipeline, job)
 
 
-def _reply_sources(pipeline):
-    import hashlib
-    store, cid = pipeline.store, pipeline.config.character.id
+def _reply_sources(pipeline, cid=None):
+    store = pipeline.store
+    if cid is None:
+        cid = pipeline.config.character.id
     groups = [('canon', store.list_canon(cid)), ('plan', store.list_plans(cid))]
     keyed = []
     for prefix, items in groups:
         for item in items:
             text = json.dumps(item, ensure_ascii=False, sort_keys=True)
-            key = hashlib.sha256((pipeline.config.models.embedding + text).encode()).hexdigest()
+            key = sha256((pipeline.config.models.embedding + text).encode()).hexdigest()
             keyed.append((prefix, item, text, key))
     return groups, keyed
 
@@ -444,7 +580,6 @@ def cached_source_vectors(pipeline, keyed):
 
 
 def _source_vectors(pipeline, keyed):
-    from hashlib import sha256
     store = pipeline.store
     model = pipeline.config.models.embedding
     wanted = model if '/' in model else pipeline.config.llm.provider + '/' + model
@@ -462,6 +597,83 @@ def _source_vectors(pipeline, keyed):
                 cached[entry[3]] = vector
                 db.execute('INSERT OR IGNORE INTO reply_embeddings VALUES (?, ?)', (entry[3], pack_vector(vector)))
     return cached
+
+
+def _candidate_cache_items(store, cid, reply_groups, knowing, current):
+    from cbs.reading import book_candidates
+
+    items = [{**item, 'ref': f"{kind}:{item['plan_id' if kind == 'plan' else 'id']}"}
+             for kind, group in reply_groups for item in group]
+    items.extend({**e, 'ref': f"episode:{e['id']}"} for e in store.list_episodes(cid))
+    used_cutoff = current - timedelta(days=7)
+    items.extend(t for t in store.list_threads(cid, eligible_only=False)
+                 if t['status'] == 'open' or (t['status'] == 'used' and
+                     clock.parse((t['told_at'] or {}).get('iso') or t['updated_at']) >= used_cutoff))
+    items.extend(book_candidates(store.list_books(cid)))
+    items.extend({**f, 'ref': f"fact:{f['id']}"} for f in store.list_user_facts(cid, current_only=True))
+    items.extend({**i, 'ref': f"interest:{i['id']}"} for i in store.list_interests(cid))
+    if knowing is not None:
+        items.extend({**i, 'ref': f"understanding:{i['id']}"} for i in store.list_understandings(cid, knowing)
+                     if not i['expired'])
+    memory_cutoff = current - timedelta(days=2)
+    for memory in store.list_memory_episodes(cid):
+        if clock.parse(episode_timestamp(memory)) >= memory_cutoff:
+            item = {**memory, 'ref': f"memory:{memory['id']}"}
+            # Retrieval strips whitespace from impressions before building candidates.
+            items.extend((item, timed_memory(item, current)))
+    return items
+
+
+def prune_reply_embeddings(pipeline):
+    """Remove only cache entries that no character can currently reference."""
+    from cbs.candidates import source_documents
+    from cbs.config import embedding_model, equivalent_embedding_model
+    from cbs.shutdown import checkpoint
+
+    store, config = pipeline.store, pipeline.config
+    with store.connect() as db:
+        # The source readers open their own SQLite connections. A reserved write
+        # lock lets them read while keeping the model and source records consistent.
+        db.execute('BEGIN IMMEDIATE')
+        cached = db.execute('SELECT cache_key, length(embedding) FROM reply_embeddings').fetchall()
+        if not cached:
+            return {'pruned': 0, 'bytes_removed': 0}
+        index = db.execute('SELECT model FROM embedding_index WHERE id=1').fetchone()
+        recorded = index['model'] if index else None
+        wanted = embedding_model(config)
+        canonical = equivalent_embedding_model(wanted)
+        leaf = canonical.rsplit('/', 1)[-1]
+        if (not config.models.embedding or not recorded or recorded == 'mixed:reindex-required' or
+                (recorded != leaf and equivalent_embedding_model(recorded) != canonical)):
+            return {'pruned': 0, 'skipped': True}
+        models = {config.models.embedding, recorded, wanted, canonical, leaf}
+        models.update(name for name in (f'gemini/{leaf}', f'openrouter/google/{leaf}')
+                      if equivalent_embedding_model(name) == canonical)
+
+        # Ledger events identify their character through sessions. The other
+        # source tables can have records for characters without a session.
+        character_tables = ('sessions', 'canon_facts', 'episodes', 'threads', 'books',
+                            'user_facts', 'interests', 'memory_episodes')
+        has_understandings = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='user_understandings'").fetchone()
+        if has_understandings:
+            character_tables += ('user_understandings',)
+        characters = db.execute(' UNION '.join(f'SELECT character_id FROM {table}' for table in character_tables))
+        keep_keys = set()
+        with clock.at(clock.now()) as current:
+            for cid, in characters:
+                checkpoint()
+                groups, reply_docs = _reply_sources(pipeline, cid)
+                items = _candidate_cache_items(store, cid, groups, config.knowing if has_understandings else None, current)
+                documents = reply_docs + source_documents(pipeline, items)
+                keep_keys.update(sha256((model + content).encode()).hexdigest()
+                                 for _, _, content, _ in documents for model in models)
+
+        orphaned = [(key, size) for key, size in cached if key not in keep_keys]
+        for offset in range(0, len(orphaned), 500):
+            checkpoint()
+            keys = [key for key, _ in orphaned[offset:offset + 500]]
+            db.execute('DELETE FROM reply_embeddings WHERE cache_key IN (' + ','.join('?' for _ in keys) + ')', keys)
+        return {'pruned': len(orphaned), 'bytes_removed': sum(size for _, size in orphaned)}
 
 
 def reply_candidates(pipeline, reply, packet):
@@ -750,7 +962,16 @@ def _daily_maintenance(pipeline):
     trace['forming_notes'] = fill_forming_notes(pipeline)
     trace['ex2'] = True
     failed |= any(n['status']=='failed' for n in trace['forming_notes'])
-    trace['storage'] = store.trim_traces(pipeline.config.storage.full_trace_days)
+    pruned = prune_reply_embeddings(pipeline)
+    trace['storage'] = store.trim_traces(pipeline.config.storage.full_trace_days, vacuum=False)
+    trace['storage']['reply_embeddings_pruned'] = pruned
+    needs_vacuum = trace['storage']['bytes_removed'] or pruned['pruned']
+    if not needs_vacuum and legacy_status == 'running':
+        # A prior pass can stop after committing deletions and before VACUUM.
+        with store.connect() as db:
+            needs_vacuum = db.execute('PRAGMA freelist_count').fetchone()[0]
+    if needs_vacuum:
+        store.vacuum_storage()
     from cbs.knowing import rebuild
     trace['knowing'] = rebuild(pipeline)
     try:

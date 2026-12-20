@@ -14,7 +14,8 @@ from fastapi import Depends, HTTPException, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from cbs.tts import TTSService, TTSError, VoiceConfig, design_voice, read_voice, write_voice, wav_info
+from cbs.tts import (TTSService, TTSError, VoiceConfig, design_voice, preset_preview_path, preset_voice_path,
+                     read_voice, voice_capabilities, voice_presets, wav_info, write_voice)
 from cbs.expression import EXPRESSIONS
 from cbs.config import TTSConfig
 from cbs.web.voice_text import VOICE_PREVIEW_TEXT
@@ -65,6 +66,14 @@ def save_references(directory, references):
     atomic_write(Path(directory) / 'voice' / 'references.json', json.dumps(references, ensure_ascii=False))
 
 
+def validate_preset(voice):
+    if voice.mode == 'preset':
+        try:
+            preset_voice_path(voice.preset)
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from None
+
+
 def install_voice(app, selected, characters_root, data_dir):
     service = app.state.tts = TTSService(data_dir, characters_root)
     app.state.tts_loop = None
@@ -83,7 +92,15 @@ def install_voice(app, selected, characters_root, data_dir):
     app.state.start_tts = start_tts
 
     from cbs.tts_download import DownloadJob, SpeechInstaller
-    job = app.state.voice_download = DownloadJob(SpeechInstaller(Path(data_dir) / 'tools' / 'speech'))
+    job = app.state.voice_download = DownloadJob(SpeechInstaller(Path(data_dir) / 'tools' / 'speech',
+                                                                  on_acquired=service.reconfigure))
+
+    @app.get('/api/voice/presets/{preset_id}/preview')
+    def preset_preview(preset_id: str):
+        try:
+            return FileResponse(preset_preview_path(preset_id), media_type='audio/mpeg')
+        except ValueError as error:
+            raise HTTPException(404, str(error)) from None
 
     @app.get('/api/voice/download')
     def download_status(choice: str = 'auto'):
@@ -121,12 +138,15 @@ def install_voice(app, selected, characters_root, data_dir):
             return candidate
 
         def candidate_pipeline(candidate, pipeline):
-            return SimpleNamespace(config=pipeline.config.model_copy(update={'tts': candidate.tts}), client=pipeline.client)
+            return SimpleNamespace(config=pipeline.config.model_copy(update={'tts': candidate.tts}),
+                                   client=pipeline.client, store=pipeline.store)
 
         @app.post(prefix + '/candidate')
         def prepare_candidate(body: CandidateInput, pipeline=Depends(provider)):
+            validate_preset(body.voice)
             with service.lock:
                 source = directory_for(pipeline)
+                original = read_voice(source)
                 if body.candidate_id:
                     candidate = candidate_for(body.candidate_id, pipeline)
                     token = body.candidate_id
@@ -138,27 +158,28 @@ def install_voice(app, selected, characters_root, data_dir):
                     directory = Path(app.state.voice_candidates.name) / token
                     (directory / 'voice').mkdir(parents=True)
                     candidate = SimpleNamespace(owner=source, directory=directory, tts=body.tts, reference_key=None)
-                    original = read_voice(source)
-                    for name in {original.reference, original.sample_reference} - {''}:
-                        if (source / 'voice' / name).is_file():
-                            shutil.copy2(source / 'voice' / name, directory / 'voice' / name)
                     write_voice(directory, original)
                     candidates[token] = candidate
-                previous = read_voice(candidate.directory)
+                if body.voice.mode != 'preset':
+                    for name in {original.reference, original.sample_reference} - {''}:
+                        target = candidate.directory / 'voice' / name
+                        if not target.is_file() and (source / 'voice' / name).is_file():
+                            shutil.copy2(source / 'voice' / name, target)
+                previous = original if body.voice.mode == 'preset' else read_voice(candidate.directory)
                 voice = body.voice.model_copy(update={
-                    'seed': read_voice(source).seed,
+                    'seed': original.seed,
                     'reference': previous.reference,
                     'sample_reference': previous.sample_reference,
                     'sample_description': previous.sample_description,
                     'description': pipeline.client.sanitize_text(body.voice.description),
                 })
-                if voice.mode == 'design' and not voice.description.strip():
+                if voice.mode == 'design' and body.tts.engine == 'speech.cpp' and not voice.description.strip() and not voice.sample_reference:
                     raise HTTPException(422, '声の説明を入力してください。')
                 if voice.mode == 'clone' and body.tts.engine == 'speech.cpp':
-                    clips = public(pipeline)['references']
+                    clips = reference_details(source)
                     if not clips or sum(c['seconds'] for c in clips) > 120:
                         raise HTTPException(422, '参照音声を1本以上、合計120秒以内にしてください。')
-                    key = ([c['id'] for c in clips], body.tts.local_model, voice.steps)
+                    key = ([c['id'] for c in clips], body.tts.local_model, body.tts.device, voice.steps)
                     if candidate.reference_key != key:
                         for clip in clips:
                             shutil.copy2(source / 'voice' / clip['id'], candidate.directory / 'voice' / clip['id'])
@@ -169,19 +190,27 @@ def install_voice(app, selected, characters_root, data_dir):
                         candidate.reference_key = key
                     else:
                         voice.reference = previous.reference
+                elif voice.mode == 'preset':
+                    candidate.reference_key = None
                 candidate.tts = body.tts
                 write_voice(candidate.directory, voice)
                 return {'candidate_id': token, 'voice': voice.model_dump()}
 
-        def public(pipeline):
-            directory = directory_for(pipeline)
+        def reference_details(directory):
             clips = []
             for item in reference_list(directory):
                 params = wav_info((directory / 'voice' / item['id']).read_bytes())
                 clips.append({**item, 'seconds': params.nframes / params.framerate})
+            return clips
+
+        def public(pipeline):
+            directory = directory_for(pipeline)
+            clips = reference_details(directory)
             total = sum(c['seconds'] for c in clips)
+            presets = [{'id': item['id'], 'group': item['group'], 'label': item['label'],
+                        'preview_url': f"/api/voice/presets/{item['id']}/preview"} for item in voice_presets()]
             return {'voice': read_voice(directory).model_dump(), 'references': clips, 'total_seconds': total,
-                    'preview_text': VOICE_PREVIEW_TEXT,
+                    'preview_text': VOICE_PREVIEW_TEXT, 'presets': presets, 'capabilities': voice_capabilities(data_dir, pipeline.config.tts),
                     'reference_warning': '上限の120秒を超えています。音声を外してください。' if total > 120 else '合計30秒前後が目安です。短い音声を追加できます。' if total < 25 else '',
                     'warning': service.start_error}
 
@@ -192,6 +221,7 @@ def install_voice(app, selected, characters_root, data_dir):
 
         @app.put(prefix)
         def save_voice(body: VoiceUpdate, pipeline=Depends(provider)):
+            validate_preset(body)
             with service.lock:
                 directory = directory_for(pipeline)
                 previous = read_voice(directory)
@@ -200,11 +230,13 @@ def install_voice(app, selected, characters_root, data_dir):
                     if candidate.tts != pipeline.config.tts:
                         raise HTTPException(409, '音声の設定が変わりました。もう一度試してください。')
                     voice = read_voice(candidate.directory)
-                    for name in {voice.reference, voice.sample_reference} - {''}:
-                        path = candidate.directory / 'voice' / name
-                        if path.is_file():
-                            (directory / 'voice').mkdir(parents=True, exist_ok=True)
-                            shutil.copy2(path, directory / 'voice' / name)
+                    validate_preset(voice)
+                    if voice.mode != 'preset':
+                        for name in {voice.reference, voice.sample_reference} - {''}:
+                            path = candidate.directory / 'voice' / name
+                            if path.is_file():
+                                (directory / 'voice').mkdir(parents=True, exist_ok=True)
+                                shutil.copy2(path, directory / 'voice' / name)
                     write_voice(directory, voice)
                     service.reconfigure()
                     return public(pipeline)
@@ -212,9 +244,11 @@ def install_voice(app, selected, characters_root, data_dir):
                 voice.seed = previous.seed
                 voice.sample_reference, voice.sample_description = previous.sample_reference, previous.sample_description
                 voice.description = pipeline.client.sanitize_text(voice.description)
+                if voice.mode == 'preset':
+                    voice.reference = previous.reference
                 if voice.mode == 'clone' and pipeline.config.tts.engine == 'speech.cpp':
                     if body.apply_references:
-                        clips = public(pipeline)['references']
+                        clips = reference_details(directory)
                         if not clips or sum(c['seconds'] for c in clips) > 120:
                             raise HTTPException(422, '参照音声を1本以上、合計120秒以内にしてください。')
                         try:
@@ -315,6 +349,8 @@ def install_voice(app, selected, characters_root, data_dir):
                         return {'voice': voice.model_dump(), 'candidate_id': body.candidate_id}
                     service.reconfigure()
                     return public(pipeline)
+                except TTSError as error:
+                    raise HTTPException(503, str(error)) from None
                 except Exception:
                     raise HTTPException(503, '見本の音声を作れませんでした。取得の状態を確認してください。') from None
 
@@ -330,8 +366,10 @@ def install_voice(app, selected, characters_root, data_dir):
                     # An explicit candidate preview works even with automatic audio disabled.
                     pipeline.config.tts = pipeline.config.tts.model_copy(update={'enabled': True})
                 response = synthesize(pipeline, pipeline.client.sanitize_text(body.text), body.expression, directory=directory)
-                if body.candidate_id and read_voice(directory).sample_reference:
-                    response.headers['X-Voice-Sample'] = 'ready'
+                if body.candidate_id:
+                    voice = read_voice(directory)
+                    if voice.mode == 'design' and voice.sample_reference:
+                        response.headers['X-Voice-Sample'] = 'ready'
                 return response
 
     editor('/api/voice', selected, service.directory)

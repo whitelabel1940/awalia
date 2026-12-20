@@ -133,11 +133,13 @@ def install_bootstrap(app, base, get_pipeline, characters_root, work_root):
         if not (directory / 'voice.yaml').exists() and base.config.tts.enabled and (setup / 'voice.yaml').is_file():
             import shutil
             configured = read_voice(setup).model_copy(update={'seed': voice.seed})
-            if (setup / 'voice').is_dir():
+            if configured.mode == 'preset':
+                configured.reference = configured.sample_reference = configured.sample_description = ''
+            elif (setup / 'voice').is_dir():
                 shutil.copytree(setup / 'voice', directory / 'voice', dirs_exist_ok=True)
             write_voice(directory, configured)
             voice = configured
-        return voice if voice.description else design_voice(base, directory, character=load_character(directory.name, root=directory.parent))
+        return voice if voice.mode == 'preset' or voice.description else design_voice(base, directory, character=load_character(directory.name, root=directory.parent))
 
     async def submit(operation, work):
         jid = uuid4().hex

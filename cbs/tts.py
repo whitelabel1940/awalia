@@ -1,5 +1,6 @@
 """Local speech.cpp lifecycle and a replaceable OpenAI-compatible WAV transport."""
 from cbs.llm.cost import for_step
+from collections.abc import Iterator
 import hashlib
 import io
 import json
@@ -10,7 +11,7 @@ import ssl
 import subprocess
 import threading
 import time
-from typing import Literal
+from typing import Literal, NamedTuple
 import wave
 import zipfile
 
@@ -18,13 +19,26 @@ import httpx
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from cbs.config import ROOT, VoiceStyle
+from cbs.config import ROOT, TTSConfig, VoiceStyle
 from cbs.runtime import read_prompt
 
-RELEASE = 'https://github.com/nyosegawa/speech.cpp/releases/download/v0.9.4'
-ASSET = 'speech-0.9.4-windows-x64-vulkan.zip'
-LEGACY_ASSET = 'speech-0.8.8-windows-x64-vulkan.zip'
+SPEECH_VERSION = '0.18.0'
+PRESETS_DIR = ROOT / 'cbs' / 'voices' / 'presets'
+
+
+def speech_release(version=None):
+    return f'https://github.com/nyosegawa/speech.cpp/releases/download/v{version or SPEECH_VERSION}'
+
+
+def speech_asset(version=None):
+    return f'speech-{version or SPEECH_VERSION}-windows-x64-vulkan.zip'
+
+
+RELEASE = speech_release()
+ASSET = speech_asset()
 CREATE_FLAGS = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+_speech_download_lock = threading.Lock()
+_speech_extract_lock = threading.Lock()
 
 
 class TTSError(RuntimeError):
@@ -33,11 +47,34 @@ class TTSError(RuntimeError):
 
 # A restored backup has no voice model; the message must say where to get it.
 MODEL_MISSING = 'この PC には、まだ声のモデルがありません。設定の「見た目と声」で声のモデルを取得してください。'
+PRESET_MISSING = '用意された声を選んでください。'
+
+
+def voice_presets():
+    return json.loads((PRESETS_DIR / 'presets.json').read_text(encoding='utf-8'))['presets']
+
+
+def _preset_path(preset_id, key):
+    preset = next((item for item in voice_presets() if item['id'] == preset_id), None)
+    if preset:
+        path = (PRESETS_DIR / preset[key]).resolve()
+        if path.is_relative_to(PRESETS_DIR.resolve()) and path.is_file():
+            return path
+    raise ValueError(PRESET_MISSING)
+
+
+def preset_voice_path(preset_id):
+    return _preset_path(preset_id, 'file')
+
+
+def preset_preview_path(preset_id):
+    return _preset_path(preset_id, 'preview')
 
 
 class VoiceConfig(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    mode: Literal['design', 'clone'] = 'design'
+    mode: Literal['preset', 'design', 'clone'] = 'design'
+    preset: str = Field(default='', pattern=r'^(?:[a-z][a-z0-9_]{0,31})?$')
     description: str = Field(default='', max_length=2000)
     seed: int = Field(default=0, ge=0, le=2147483647)
     reference: str = Field(default='', max_length=128)
@@ -62,7 +99,10 @@ class VoiceDesign(BaseModel):
 def read_voice(directory):
     path = Path(directory) / 'voice.yaml'
     if path.is_file():
-        return VoiceConfig.model_validate(yaml.safe_load(path.read_text(encoding='utf-8')))
+        voice = VoiceConfig.model_validate(yaml.safe_load(path.read_text(encoding='utf-8')))
+        if voice.sample_reference and not voice.sample_description:
+            voice.sample_description = hashlib.sha256(voice.description.encode()).hexdigest()
+        return voice
     seed = int.from_bytes(hashlib.sha256(Path(directory).name.encode()).digest()[:4], 'big') % 2147483648
     return VoiceConfig(seed=seed)
 
@@ -215,12 +255,22 @@ def _sentence_chunks(text, limit=220):
     yield from emit(current)
 
 
-def speech_payload(text, expression, config, voice):
+def speech_payload(text, expression, config, voice, *, model_name=None):
+    from cbs.tts_download import LEGACY_TTS_MODEL, TTS_MODEL_CPU
+    local = config.engine == 'speech.cpp'
+    v5 = local and model_name != LEGACY_TTS_MODEL
     style = config.styles.get(config.engine, VoiceStyle())
+    if v5 and style.mode == 'emoji':
+        style = TTSConfig().styles['speech.cpp']
     value = style.values.get(expression, '')
-    payload = {'input': text, 'voice': 'none' if config.engine == 'speech.cpp' else voice.external_voice,
+    payload = {'input': text, 'voice': 'none' if local else voice.external_voice,
                'response_format': 'wav'}
-    instructions = voice.description if voice.mode == 'design' and not (config.engine == 'speech.cpp' and voice.sample_reference) else ''
+    instructions = ''
+    if voice.mode == 'design' and not (local and voice.sample_reference) and voice.description:
+        if not v5:
+            instructions = voice.description
+        elif model_name != TTS_MODEL_CPU:
+            payload['voice_caption'] = voice.description
     if style.mode == 'emoji' and value:
         # The prefix is confined to this fresh request dictionary.
         payload['input'] = value + ' ' + text
@@ -228,10 +278,12 @@ def speech_payload(text, expression, config, voice):
         instructions = '\n'.join(filter(None, (instructions, value)))
     if instructions:
         payload['instructions'] = instructions
-    if config.engine == 'speech.cpp':
+    if local:
         payload['seed'] = voice.seed
-        payload['duration_scale'] = config.duration_scale
-        if voice.mode == 'clone' or voice.sample_reference:
+        if not v5:
+            # UI4 workaround: v4.1 overestimates duration; v5 has its own accurate predictor.
+            payload['duration_scale'] = 0.8 if config.duration_scale == 1.0 else config.duration_scale
+        if voice.mode in ('clone', 'preset') or voice.sample_reference:
             payload['voice'] = 'partner'
         if voice.steps:
             payload['steps'] = voice.steps
@@ -250,111 +302,194 @@ class SpeechTransport:
             return response.content
 
 
-def release_directory(directory):
-    """Keep the old installation usable (and its running Windows DLLs untouched)."""
-    directory = Path(directory)
+_VERSION = r'(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}'
+
+
+def parse_semver(text):
+    if not isinstance(text, str):
+        return None
+    match = re.fullmatch(rf'v?({_VERSION})', text) or re.fullmatch(rf'speech-({_VERSION})-windows-x64-vulkan\.zip', text)
+    return tuple(map(int, match[1].split('.'))) if match else None
+
+
+class SpeechRelease(NamedTuple):
+    version: str
+    directory: Path
+
+
+def speech_checksums(directory):
     try:
-        names = {line.split()[-1].lstrip('*') for line in
-                 (directory / 'SHA256SUMS').read_text().splitlines() if line.strip()}
+        lines = (directory / 'SHA256SUMS').read_text(encoding='utf-8').splitlines()
+    except (OSError, UnicodeError):
+        return {}
+    entries = {}
+    for line in lines:
+        fields = line.split()
+        if len(fields) == 2 and re.fullmatch(r'[0-9a-fA-F]{64}', fields[0]):
+            entries[fields[1].lstrip('*')] = fields[0].lower()
+    return entries
+
+
+def release_directory(directory, version=None):
+    directory = Path(directory)
+    version = version or SPEECH_VERSION
+    versioned = directory / f'v{version}'
+    if not versioned.exists() and speech_asset(version) in speech_checksums(directory):
+        return directory
+    return versioned
+
+
+def speech_archive_matches(archive, expected):
+    if expected:
+        try:
+            with archive.open('rb') as source:
+                return hashlib.file_digest(source, 'sha256').hexdigest() == expected
+        except OSError:
+            pass
+    return False
+
+
+def _speech_release_candidates(directory):
+    candidates = []
+    try:
+        candidates.extend(SpeechRelease(child.name[1:], child) for child in directory.iterdir()
+                          if child.name.startswith('v') and parse_semver(child.name) and child.is_dir())
     except OSError:
-        names = set()
-    return directory / 'v0.9.4' if LEGACY_ASSET in names and ASSET not in names else directory
+        pass
+    for asset in speech_checksums(directory):
+        if asset.startswith('speech-') and parse_semver(asset):
+            candidates.append(SpeechRelease(asset.split('-')[1], directory))
+    return sorted(candidates, key=lambda r: parse_semver(r.version), reverse=True)
 
 
-def verified_archive(directory, *, allow_download=True, progress=None, cancel=None, tls_strict=False):
+def _verified_speech_releases(directory, *, require_exe=True) -> Iterator[SpeechRelease]:
+    for release in _speech_release_candidates(Path(directory)):
+        if require_exe and not (release.directory / 'bin' / 'speech.exe').is_file():
+            continue
+        expected = speech_checksums(release.directory).get(speech_asset(release.version))
+        if speech_archive_matches(release.directory / 'speech.zip', expected):
+            yield release
+
+
+def installed_speech_releases(directory):
+    return list(_verified_speech_releases(directory))
+
+
+def verified_archive(directory, *, allow_download=True, progress=None, cancel=None, tls_strict=False, repair=True):
     """Verify the release archive before extracting or trusting installed binaries."""
     directory = Path(directory)
     current = release_directory(directory)
-    asset = ASSET
-    if not allow_download and current != directory and not (current / 'speech.zip').is_file():
-        # Playback may continue on the verified 0.8.8 archive until explicit acquisition.
-        asset = LEGACY_ASSET
-    else:
-        directory = current
+    if allow_download:
+        # The two voice installers share the same archive and partial file.
+        while not _speech_download_lock.acquire(timeout=.1):
+            if cancel and cancel.is_set():
+                raise InterruptedError()
+        try:
+            if cancel and cancel.is_set():
+                raise InterruptedError()
+            return _download_speech_archive(current, progress, cancel, tls_strict)
+        finally:
+            _speech_download_lock.release()
+    if (current / 'speech.zip').is_file():
+        return verify_speech_release(current, SPEECH_VERSION, repair=repair)
+    # Older installs can also be repaired from a verified archive if the extracted files are missing.
+    target = parse_semver(SPEECH_VERSION)
+    for release in _verified_speech_releases(directory, require_exe=False):
+        if parse_semver(release.version) < target:
+            return _speech_binary(release.directory, repair=repair)
+    raise TTSError(MODEL_MISSING)
+
+
+def voice_capabilities(data_dir, config):
+    from cbs.tts_download import TTS_MODEL, TTS_MODEL_CPU, select_model, tts_model_for_device
+    unknown = {'design': True, 'device': 'unknown', 'model': TTS_MODEL}
+    try:
+        exe = verified_archive(Path(data_dir) / 'tools' / 'speech', allow_download=False, repair=False)
+        device, _, _ = select_model(exe, config.local_model, config.device)
+    except (TTSError, OSError, subprocess.SubprocessError, zipfile.BadZipFile):
+        return unknown
+    model = tts_model_for_device(device)
+    return {'design': model != TTS_MODEL_CPU, 'device': device, 'model': model}
+
+
+def _download_speech_archive(directory, progress, cancel, tls_strict):
+    asset = speech_asset()
+    release = speech_release()
     directory.mkdir(parents=True, exist_ok=True)
     sums = directory / 'SHA256SUMS'
     archive = directory / 'speech.zip'
+    expected = speech_checksums(directory).get(asset)
+    if speech_archive_matches(archive, expected):
+        return _speech_binary(directory)
     # Windows trust store like the LLM clients (security software may re-sign HTTPS);
     # with tls_strict off only the strict X.509 flag is relaxed, chain and hostname stay checked.
     context = ssl.create_default_context()
     if not tls_strict:
         context.verify_flags &= ~ssl.VERIFY_X509_STRICT
     with httpx.Client(follow_redirects=True, timeout=httpx.Timeout(30, read=5), verify=context) as client:
-        if not sums.is_file():
-            if not allow_download:
-                raise TTSError(MODEL_MISSING)
-            response = client.get(RELEASE + '/SHA256SUMS')
+        if not expected:
+            if sums.is_file():
+                (directory / 'speech.zip.part').unlink(missing_ok=True)
+            response = client.get(release + '/SHA256SUMS')
             response.raise_for_status()
             sums.write_bytes(response.content)
-        entries = dict((name.lstrip('*'), digest) for digest, name in
-                       (line.split(maxsplit=1) for line in sums.read_text().splitlines() if line.strip()))
-        expected = entries.get(asset, '')
-        if not expected and allow_download:
-            response = client.get(RELEASE + '/SHA256SUMS')
-            response.raise_for_status()
-            sums.write_bytes(response.content)
-            entries = dict((name.lstrip('*'), digest) for digest, name in
-                           (line.split(maxsplit=1) for line in sums.read_text().splitlines() if line.strip()))
-            expected = entries.get(asset, '')
-            (directory / 'speech.zip.part').unlink(missing_ok=True)
-        if not re.fullmatch('[0-9a-fA-F]{64}', expected):
+            expected = speech_checksums(directory).get(asset)
+        if not expected:
             raise TTSError('SHA256SUMS に配布物がありません。')
-        if archive.is_file() and allow_download:
-            with archive.open('rb') as source:
-                valid = hashlib.file_digest(source, 'sha256').hexdigest() == expected.lower()
-            if not valid:
-                archive.unlink()
-        if not archive.is_file():
-            if not allow_download:
-                raise TTSError(MODEL_MISSING)
-            partial = directory / 'speech.zip.part'
-            offset = partial.stat().st_size if partial.exists() else 0
-            headers = {'Range': f'bytes={offset}-'} if offset else {}
-            with client.stream('GET', RELEASE + '/' + ASSET, headers=headers) as response:
-                # A fully downloaded partial may have survived a crash.
-                complete = response.status_code == 416 and response.headers.get('Content-Range') == f'bytes */{offset}'
-                if not complete:
-                    response.raise_for_status()
-                    append = offset > 0 and response.status_code == 206
-                    match = re.fullmatch(r'bytes (\d+)-(\d+)/(\d+)', response.headers.get('Content-Range', '')) if append else None
-                    if append and (not match or int(match[1]) != offset):
-                        raise TTSError('配布物の再開位置が一致しません。')
-                    done = offset if append else 0
-                    total = int(match[3]) if append else int(response.headers.get('Content-Length', 0)) or None
-                    with partial.open('ab' if append else 'wb') as output:
-                        for chunk in response.iter_bytes():
-                            if cancel and cancel.is_set():
-                                raise InterruptedError()
-                            output.write(chunk)
-                            done += len(chunk)
-                            if progress:
-                                progress(done, total)
-                    if total is not None and done != total:
-                        raise TTSError('配布物の取得が中断されました。再開してください。')
-            with partial.open('rb') as source:
-                valid = hashlib.file_digest(source, 'sha256').hexdigest() == expected.lower()
-            if not valid:
-                partial.unlink(missing_ok=True)
-                raise TTSError('speech.cpp のチェックサムが一致しません。')
-            partial.replace(archive)
-    with archive.open('rb') as source:
-        if hashlib.file_digest(source, 'sha256').hexdigest() != expected.lower():
-            raise TTSError('speech.cpp のチェックサムが一致しません。配布物を再取得してください。')
+        partial = directory / 'speech.zip.part'
+        offset = partial.stat().st_size if partial.exists() else 0
+        headers = {'Range': f'bytes={offset}-'} if offset else {}
+        with client.stream('GET', release + '/' + asset, headers=headers) as response:
+            # A fully downloaded partial may have survived a crash.
+            complete = response.status_code == 416 and response.headers.get('Content-Range') == f'bytes */{offset}'
+            if not complete:
+                response.raise_for_status()
+                append = offset > 0 and response.status_code == 206
+                match = re.fullmatch(r'bytes (\d+)-(\d+)/(\d+)', response.headers.get('Content-Range', '')) if append else None
+                if append and (not match or int(match[1]) != offset):
+                    raise TTSError('配布物の再開位置が一致しません。')
+                done = offset if append else 0
+                total = int(match[3]) if append else int(response.headers.get('Content-Length', 0)) or None
+                with partial.open('ab' if append else 'wb') as output:
+                    for chunk in response.iter_bytes():
+                        if cancel and cancel.is_set():
+                            raise InterruptedError()
+                        output.write(chunk)
+                        done += len(chunk)
+                        if progress:
+                            progress(done, total)
+                if total is not None and done != total:
+                    raise TTSError('配布物の取得が中断されました。再開してください。')
+        if not speech_archive_matches(partial, expected):
+            partial.unlink(missing_ok=True)
+            raise TTSError('speech.cpp のチェックサムが一致しません。')
+        partial.replace(archive)
+    return _speech_binary(directory)
+
+
+def verify_speech_release(directory, version, *, repair=True):
+    if not speech_archive_matches(directory / 'speech.zip', speech_checksums(directory).get(speech_asset(version))):
+        raise TTSError('speech.cpp のチェックサムが一致しません。配布物を再取得してください。')
+    return _speech_binary(directory, repair=repair)
+
+
+def _speech_binary(directory, *, repair=True):
     destination = directory / 'bin'
-    with zipfile.ZipFile(archive) as package:
-        for entry in package.infolist():
-            target = (destination / entry.filename).resolve()
-            if not target.is_relative_to(destination.resolve()) or entry.is_dir():
-                if entry.is_dir():
-                    continue
+    exe = destination / 'speech.exe'
+    with _speech_extract_lock, zipfile.ZipFile(directory / 'speech.zip') as package:
+        extracted = destination.resolve()
+        files = [(entry, (extracted / entry.filename).resolve()) for entry in package.infolist() if not entry.is_dir()]
+        if not any(target == extracted / 'speech.exe' for _, target in files):
+            raise TTSError('speech.exe が配布物にありません。')
+        for entry, target in files:
+            if not target.is_relative_to(extracted):
                 raise TTSError('配布物のパスが不正です。')
             data = package.read(entry)
             if not target.is_file() or target.read_bytes() != data:
+                if not repair:
+                    raise TTSError('speech.cpp の展開済みファイルが配布物と一致しません。')
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(data)
-    exe = destination / 'speech.exe'
-    if not exe.is_file():
-        raise TTSError('speech.exe が配布物にありません。')
     return exe
 
 
@@ -364,6 +499,7 @@ class SpeechServer:
         self.process = None
         self.signature = None
         self.base_url = None
+        self.model_name = None
 
     def stop(self):
         if self.process is not None:
@@ -377,19 +513,26 @@ class SpeechServer:
             self.process = None
         self.signature = None
         self.base_url = None
+        self.model_name = None
 
     def start(self, config, voice, directory):
-        from cbs.tts_download import installed_model, select_model
+        from cbs.tts_download import LEGACY_TTS_MODEL, TTS_MODEL, installed_model_info, select_model
         reference = None
-        name = voice.reference if voice.mode == 'clone' else voice.sample_reference
-        if name:
-            reference = Path(directory) / 'voice' / name
-            if reference.suffix == '.wav':
-                wav_info(reference.read_bytes())
-            elif not reference.is_file():
-                raise TTSError('声ファイルがありません。声を決め直してください。')
-        elif voice.mode == 'clone':
-            raise TTSError('参照WAVを選んでください。')
+        if voice.mode == 'preset':
+            try:
+                reference = preset_voice_path(voice.preset)
+            except ValueError as error:
+                raise TTSError(str(error)) from None
+        else:
+            name = voice.reference if voice.mode == 'clone' else voice.sample_reference
+            if name:
+                reference = Path(directory) / 'voice' / name
+                if reference.suffix == '.wav':
+                    wav_info(reference.read_bytes())
+                elif not reference.is_file():
+                    raise TTSError('声ファイルがありません。声を決め直してください。')
+            elif voice.mode == 'clone':
+                raise TTSError('参照WAVを選んでください。')
         signature = (config.device, config.local_model, str(reference), reference.stat().st_mtime_ns if reference else None)
         if self.process is not None and self.process.poll() is None and self.signature == signature:
             return self.base_url
@@ -397,12 +540,12 @@ class SpeechServer:
         exe = verified_archive(self.tools_dir, allow_download=False)
         device, quant, _ = select_model(exe, config.local_model, config.device)
         # Use the catalog's existing file path: serve/voice must never fetch implicitly.
-        model = installed_model(exe, quant)
+        model, model_name = installed_model_info(exe, quant, device)
         with socket.socket() as probe:
             probe.bind(('127.0.0.1', 0))
             port = probe.getsockname()[1]
         command = [str(exe), 'serve', model, '--host', '127.0.0.1', '--port', str(port), '--device', device]
-        if device == 'cpu':
+        if device == 'cpu' and model_name in (TTS_MODEL, LEGACY_TTS_MODEL):
             command += ['--steps', '16']
         if reference:
             command += ['--add-voice', 'partner=' + str(reference.resolve())]
@@ -417,6 +560,7 @@ class SpeechServer:
                     try:
                         if client.get(f'http://127.0.0.1:{port}/health').is_success:
                             self.signature = signature
+                            self.model_name = model_name
                             return self.base_url
                     except httpx.HTTPError:
                         pass
@@ -428,10 +572,10 @@ class SpeechServer:
 
     def combine(self, config, directory, names):
         from uuid import uuid4
-        from cbs.tts_download import installed_model, select_model
+        from cbs.tts_download import installed_model_info, select_model
         exe = verified_archive(self.tools_dir, allow_download=False)
-        _, quant, _ = select_model(exe, config.local_model, config.device)
-        model = installed_model(exe, quant)
+        device, quant, _ = select_model(exe, config.local_model, config.device)
+        model, _ = installed_model_info(exe, quant, device)
         destination = Path(directory) / 'voice'
         name = 'clone-' + uuid4().hex + '.gguf'
         target = destination / name
@@ -495,6 +639,7 @@ class TTSService:
     def design_sample(self, pipeline, directory, *, regenerate=False):
         """Generate once without a reference, then pin every sentence to that WAV."""
         from uuid import uuid4
+        from cbs.tts_download import TTS_MODEL_CPU
         directory = Path(directory)
         voice = read_voice(directory)
         fingerprint = hashlib.sha256(voice.description.encode()).hexdigest()
@@ -503,7 +648,11 @@ class TTSService:
         config = pipeline.config.tts
         raw = voice.model_copy(update={'mode': 'design', 'sample_reference': ''})
         base_url = self.server.start(config, raw, directory)
-        data = self.transport.synthesize(base_url, speech_payload(read_prompt('voice_sample').strip(), 'neutral', config, raw))
+        model_name = getattr(self.server, 'model_name', None)
+        if model_name == TTS_MODEL_CPU:
+            raise TTSError('この PC の高速モデルでは説明文から声を作れません。「用意された声から選ぶ」または「参照音声」を選んでください。')
+        data = self.transport.synthesize(base_url, speech_payload(read_prompt('voice_sample').strip(), 'neutral', config, raw,
+                                                                  model_name=model_name))
         wav_info(data)
         data = trim_silence(data)
         destination = directory / 'voice'
@@ -537,9 +686,10 @@ class TTSService:
                 if config.engine == 'speech.cpp' and voice.mode == 'design':
                     voice = self.design_sample(pipeline, directory)
                 base_url = self.server.start(config, voice, directory) if config.engine == 'speech.cpp' else config.base_url
+                model_name = getattr(self.server, 'model_name', None)
                 parts = []
                 for chunk in text_chunks(text):
-                    part = self.transport.synthesize(base_url, speech_payload(chunk, expression, config, voice))
+                    part = self.transport.synthesize(base_url, speech_payload(chunk, expression, config, voice, model_name=model_name))
                     wav_info(part)
                     parts.append(part)
                     if on_audio:

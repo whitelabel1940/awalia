@@ -118,7 +118,7 @@ await button('この声で決める').onclick();assert.equal(voice.reference,'co
 screen.replaceChildren();download={...download,status:'missing'};
 const setupCfg=structuredClone(cfg);setupCfg.tts.enabled=false;
 await voiceSettings(screen,setupCfg,{setup:true});
-assert([...screen.querySelectorAll('label')].find(e=>e.textContent.startsWith('声の作り方')).parentElement.hidden);
+assert([...screen.querySelectorAll('label')].find(e=>e.textContent.startsWith('声の作り方')).closest('[hidden]'));
 const setupInput=(title,value)=>{const e=[...screen.querySelectorAll('label')].find(e=>e.firstChild?.textContent===title).querySelector('input,select,textarea');e.value=value;e.dispatchEvent(new dom.window.Event('input'));};
 const setupToggle=[...screen.querySelectorAll('label')].find(e=>e.textContent==='音声を使う').querySelector('input');setupToggle.checked=true;setupToggle.onchange();
 setupInput('音声のエンジン','external');assert(!screen.querySelector('.voice-editor').hidden,'External engine must be usable before local download');

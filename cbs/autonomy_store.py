@@ -3,6 +3,7 @@ import json
 from datetime import timedelta
 
 from cbs import clock
+from cbs.storage import dump_trace
 
 # The public status has its own freshness rules and stays out of feeling inputs.
 FEELING_COLUMNS = 'id,character_id,created_at,sentence,levels_json,trigger_ref,origin,current_expression,expression_at'
@@ -299,8 +300,7 @@ class AutonomyStore:
     def _thread_history(self, db, thread_id, operation, before=None):
         after = dict(db.execute('SELECT * FROM threads WHERE id=?', (thread_id,)).fetchone())
         db.execute('INSERT INTO thread_history (thread_id, operation, before_json, after_json, created_at) VALUES (?, ?, ?, ?, ?)',
-                   (thread_id, operation, json.dumps(before, ensure_ascii=False) if before else None,
-                    json.dumps(after, ensure_ascii=False), clock.iso()))
+                   (thread_id, operation, dump_trace(before) if before else None, dump_trace(after), clock.iso()))
 
     def _thread(self, db, character_id, kind, topic, detail, source_ref, weight=0.5, due_at=None, source_turn=None):
         old = db.execute('SELECT * FROM threads WHERE character_id=? AND kind=? AND source_ref=?',

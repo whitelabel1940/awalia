@@ -1,4 +1,6 @@
 """Partner-scoped adjustments, without waiting for optional maintenance."""
+from typing import Literal
+
 from fastapi import Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -7,6 +9,7 @@ class RequestLine(BaseModel):
     model_config = ConfigDict(extra='forbid')
     id: str | None = None
     text: str
+    kind: Literal['prefer', 'avoid'] = 'prefer'
 
 
 class RequestSettings(BaseModel):

@@ -209,7 +209,7 @@ def apply_output(store, character, turn_id, output, input_context=None, llm_trac
                 change['display_text'] = proposal.display_text.strip()
             row = connection.execute("INSERT INTO model_versions (character_id, base_version, diff_json, rationale, episode_refs_json, created_at) "
                                      "VALUES (?, ?, ?, ?, ?, ?)", (character_id, model.version,
-                                     json.dumps({"changes": [change], "source_turn": turn_id, "session_id": session_id}, ensure_ascii=False),
+                                     dump_trace({"changes": [change], "source_turn": turn_id, "session_id": session_id}),
                                      proposal.rationale, json.dumps(ids), now()))
             application["applied"].append({"version": row.lastrowid, "proposal": data, **change})
             (domains if collection == "domains" else signatures)[target_id] = {**(before or {}), **after}
@@ -234,7 +234,7 @@ def apply_output(store, character, turn_id, output, input_context=None, llm_trac
 
 def _save_run(connection, turn_id, context, output, application, trace):
     connection.execute("INSERT INTO steward_runs (source_turn, input_json, output_json, application_json, created_at) VALUES (?, ?, ?, ?, ?)",
-                       (turn_id, dump_trace(context), json.dumps(output, ensure_ascii=False), json.dumps(application, ensure_ascii=False), now()))
+                       (turn_id, dump_trace(context), dump_trace(output), dump_trace(application), now()))
     turn_trace = json.loads(connection.execute("SELECT trace_json FROM turns WHERE id=?", (turn_id,)).fetchone()[0])
     turn_trace["Steward"] = {**trace, "state": "completed" if not application.get("error") else "failed", "output": application}
     if application.get("error"):

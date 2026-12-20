@@ -1,23 +1,39 @@
 """Explicit, cancellable speech installation. No downloads on the playback path."""
 import json
-import hashlib
 from pathlib import Path
 import subprocess
 import threading
 import time
+from typing import NamedTuple
 from uuid import uuid4
+import zipfile
 
-from cbs.tts import ASSET, CREATE_FLAGS, MODEL_MISSING, TTSError, release_directory, verified_archive
+from cbs import tts
+from cbs.tts import CREATE_FLAGS, MODEL_MISSING, TTSError, release_directory, verified_archive
 
 # Conservative engine allowance; catalog sizes replace model estimates after installation.
 ARCHIVE_BYTES = 32 * 1024 * 1024
-MODEL_BYTES = {'q8_0': 1199474528, 'q4_k': 859871072}
+MODEL_BYTES = {'q8_0': 1660000000, 'q4_k': 1120000000}
 
 
-def catalog(exe, quant, model_name='irodori-tts'):
+TTS_MODEL = 'irodori-tts-v5'
+TTS_MODEL_CPU = 'irodori-tts-v5-mf'
+LEGACY_TTS_MODEL = 'irodori-tts'
+TTS_MODELS = (TTS_MODEL, TTS_MODEL_CPU, LEGACY_TTS_MODEL)
+
+
+def tts_model_for_device(device):
+    return TTS_MODEL_CPU if device == 'cpu' else TTS_MODEL
+
+
+def speech_models(exe):
     result = subprocess.run([str(exe), 'models', '--json'], capture_output=True, timeout=30,
                             check=True, creationflags=CREATE_FLAGS)
-    model = next(m for m in json.loads(result.stdout)['models'] if m['name'] == model_name)
+    return json.loads(result.stdout)['models']
+
+
+def catalog(exe, quant, model_name=TTS_MODEL):
+    model = next(m for m in speech_models(exe) if m['name'] == model_name)
     return next(f for f in model['files'] if f['type'] == quant)
 
 
@@ -26,60 +42,76 @@ def select_device(exe, device='auto'):
         return device
     result = subprocess.run([str(exe), 'devices'], capture_output=True, timeout=30,
                             check=True, creationflags=CREATE_FLAGS)
-    gpu = any('gpu' in line.split() for line in result.stdout.decode('utf-8', errors='replace').splitlines())
+    gpu = any({'gpu', 'igpu'} & set(line.split()) for line in result.stdout.decode('utf-8', errors='replace').splitlines())
     return 'gpu' if gpu else 'cpu'
 
 
 def select_model(exe, choice='auto', device='auto'):
     actual = select_device(exe, device)
     quant = ('q8_0' if actual == 'gpu' else 'q4_k') if choice == 'auto' else choice
-    reason = ('GPU が使えるため q8 を選びました。' if actual == 'gpu' else 'CPU で動かすため軽い q4 を選びました。') if choice == 'auto' else '指定されたモデルを使います。'
+    reason = '指定されたモデルを使います。'
+    if choice == 'auto':
+        reason = ('GPU が使えるため高精細モデル（v5 / q8）を選びました。' if actual == 'gpu'
+                  else 'CPU で速く動く高速モデル（v5-MF / q4）を選びました。')
     return actual, quant, reason
 
 
 def installed_model(exe, quant):
-    info = catalog(exe, quant)
-    if not info['fetched'] or not Path(info['path']).is_file():
-        raise TTSError(MODEL_MISSING)
-    return info['path']
+    return installed_model_info(exe, quant)[0]
+
+
+def installed_model_info(exe, quant, device='gpu'):
+    preferred = tts_model_for_device(device)
+    models = {model['name']: model['files'] for model in speech_models(exe)}
+    # Either current model can read the same voices. Fall back to v4.1 for old installations.
+    for name in dict.fromkeys((preferred, *TTS_MODELS)):
+        for info in sorted(models.get(name, ()), key=lambda f: f['type'] != quant):
+            if info['fetched'] and Path(info['path']).is_file():
+                return info['path'], name
+    raise TTSError(MODEL_MISSING)
+
+
+class EnginePlan(NamedTuple):
+    exe: Path
+    binary: int
+    update: bool
+    installed_version: str | None
+    target_version: str
 
 
 class SpeechInstaller:
     """Replace this boundary for offline tests; speech pull owns model resume/verification."""
-    def __init__(self, directory):
+    def __init__(self, directory, *, on_acquired=None):
         self.directory = Path(directory)
+        self.on_acquired = on_acquired
 
     def engine_plan(self):
-        directory = release_directory(self.directory)
-        exe = directory / 'bin' / 'speech.exe'
-        archive = directory / 'speech.zip'
-        valid = False
+        target = tts.SPEECH_VERSION
+        directory = release_directory(self.directory, target)
         try:
-            sums = (directory / 'SHA256SUMS').read_text()
-            digest = next(line.split()[0] for line in sums.splitlines() if line.split()[-1].lstrip('*') == ASSET)
-            with archive.open('rb') as stream:
-                valid = hashlib.file_digest(stream, 'sha256').hexdigest() == digest.lower()
-        except (OSError, StopIteration, IndexError):
+            # Repair extracted files before the CLI is used. A root ZIP may predate extraction.
+            exe = tts.verify_speech_release(directory, target)
+            return EnginePlan(exe, 0, False, target, target)
+        except (TTSError, OSError, zipfile.BadZipFile):
             pass
-        if valid:
-            # Repair/verify extracted files before executing the CLI, including during planning.
-            exe = verified_archive(self.directory, allow_download=False)
-        binary = 0 if valid and exe.is_file() else ARCHIVE_BYTES
-        update = directory != self.directory and binary != 0
-        return exe, binary, update
+        old = next((release for release in tts.installed_speech_releases(self.directory)
+                    if tts.parse_semver(release.version) < tts.parse_semver(target)), None)
+        if old:
+            return EnginePlan(old.directory / 'bin' / 'speech.exe', ARCHIVE_BYTES, True, old.version, target)
+        return EnginePlan(directory / 'bin' / 'speech.exe', ARCHIVE_BYTES, False, None, target)
 
     def plan(self, choice):
-        exe, binary, update = self.engine_plan()
+        exe, binary, update, installed, target = self.engine_plan()
         quant = choice
-        reason = '取得後に GPU を調べます。自動では q8 の容量を上限として確認します。' if choice == 'auto' else '指定されたモデルを使います。'
+        reason = '取得後に GPU を調べます。自動では v5 / q8 の容量を上限として確認します。' if choice == 'auto' else '指定されたモデルを使います。'
         info = None
         if binary == 0:
-            _, quant, reason = select_model(exe, choice)
-            info = catalog(exe, quant)
+            device, quant, reason = select_model(exe, choice)
+            info = catalog(exe, quant, tts_model_for_device(device))
         elif choice == 'auto':
             quant = 'q8_0'
         if update:
-            reason = '音声エンジンを 0.9.4 に更新してください。取得ボタンで更新できます。既存の声とモデルは引き継ぎます。'
+            reason = f'音声エンジンを {target} に更新できます。既存の声とモデルは引き継ぎます。'
         total = binary + (info['size'] if info else MODEL_BYTES[quant])
         partial = release_directory(self.directory) / 'speech.zip.part'
         done = min(partial.stat().st_size, binary) if partial.is_file() else 0
@@ -92,21 +124,23 @@ class SpeechInstaller:
                 'engine_bytes': binary, 'model_bytes': info['size'] if info else MODEL_BYTES[quant],
                 'engine_completed': engine_done, 'model_completed': model_done,
                 'download_bytes': max(0, total - done), 'ready': binary == 0 and bool(info and info['fetched']),
-                'engine_update': update}
+                'engine_update': update, 'installed_version': installed, 'target_version': target}
 
     def acquire(self, choice, cancel, progress):
         exe = verified_archive(self.directory, cancel=cancel,
                                progress=lambda done, total: progress('engine', done, total or ARCHIVE_BYTES))
         if cancel.is_set():
             raise InterruptedError()
-        _, quant, reason = select_model(exe, choice)
-        pull_model(exe, 'irodori-tts', quant, cancel, progress)
+        device, quant, reason = select_model(exe, choice)
+        pull_model(exe, tts_model_for_device(device), quant, cancel, progress)
+        if self.on_acquired:
+            self.on_acquired()
         return quant, reason
 
 
 def pull_model(exe, model_name, quant, cancel, progress):
     # Never remove completed models. pull validates/reuses them and resumes its partials.
-    process = subprocess.Popen([str(exe), 'pull', model_name + (':' + quant if model_name == 'irodori-tts' else '')],
+    process = subprocess.Popen([str(exe), 'pull', f'{model_name}:{quant}' if model_name in TTS_MODELS else model_name],
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=CREATE_FLAGS)
     try:
         while True:
@@ -190,8 +224,11 @@ class DownloadJob:
         try:
             quant, reason = self.installer.acquire(plan['choice'], self.cancelled, progress)
             with self.lock:
-                self.state.update(status='cancelled' if self.cancelled.is_set() else 'ready', model=quant, reason=reason,
+                cancelled = self.cancelled.is_set()
+                self.state.update(status='cancelled' if cancelled else 'ready', model=quant, reason=reason,
                                   completed=self.state['total'], percent=100, eta_seconds=0, ready=True)
+                if not cancelled and 'target_version' in plan:
+                    self.state.update(engine_update=False, installed_version=plan['target_version'])
         except InterruptedError:
             with self.lock:
                 self.state.update(status='cancelled', eta_seconds=None)

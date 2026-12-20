@@ -12,6 +12,7 @@
     "type": "noul",
     "instructions": "past_reference.asks_about_past: パートナーの過去を尋ねているか"
   },
+  "need_verbatim": {"type": "noul", "instructions": "need_verbatim: ユーザーが過去の会話で実際に交わした言葉・セリフ・詳しい言い回しを尋ねているか"},
   "user_disclosure": {
     "type": "noul",
     "instructions": "user_disclosure: ユーザーが自分の弱さや悩みを打ち明けたか"

@@ -12,6 +12,8 @@ import httpx
 from cbs.llm.cost import report_usage
 from cbs.llm.errors import LLMError
 
+MAX_QUESTIONS_PER_REQUEST = 1000
+
 # Shadow dispatches batches serially and accounts for each provider request.
 request_guard = ContextVar('decision_request_guard', default=None)
 
@@ -70,7 +72,7 @@ def run_decision(model, questions, send):
     """The fake and HTTP adapters share batching, validation and numeric accounting."""
     started = perf_counter()
     google = model.startswith('gemini/')
-    size = 1000 if google else 32
+    size = MAX_QUESTIONS_PER_REQUEST
     items = list(questions.items())
     batches = [dict(items[i:i+size]) for i in range(0, len(items), size)]
 
@@ -133,16 +135,17 @@ def run_decision(model, questions, send):
 
 
 class DecisionHTTPClient:
-    def __init__(self, config, provider, *, api_key=None):
+    def __init__(self, config, provider, *, api_key=None, zdr: bool = False):
         import os
         from cbs.config import key_env
         self.provider = provider
+        self.zdr = zdr
         self.key = api_key if api_key is not None else os.environ.get(key_env(config, provider) or '', '')
         if not self.key:
             raise DecisionError('auth')
         if provider == 'openrouter':
             base = config.llm.providers[provider].base_url or 'https://openrouter.ai/api/v1'
-            self.endpoint = base.rstrip('/') + '/systemone'
+            self.endpoint = base.rstrip('/') + '/decisions'
         else:
             self.endpoint = 'https://generativelanguage.googleapis.com/v1beta/decisions'
         context = ssl.create_default_context()
@@ -158,6 +161,8 @@ class DecisionHTTPClient:
             google = self.provider == 'gemini'
             payload = {'model': model.split('/', 1)[1], 'questions': batch,
                        **({'input': input_text} if google else {'state': json.loads(input_text)})}
+            if self.provider == 'openrouter' and self.zdr:
+                payload['provider'] = {'zdr': True}
             response = self.http.post(self.endpoint,
                 headers={'x-goog-api-key': self.key} if google else {'Authorization': 'Bearer ' + self.key},
                 json=payload)

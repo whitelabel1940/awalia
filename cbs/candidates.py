@@ -33,7 +33,7 @@ def source_documents(pipeline, items):
             source = {k:v for k,v in m.items() if k != 'weight'}
         content = json.dumps({k:v for k,v in source.items() if k not in
                               ('ref','embedding','time','event_time','due_time','scheduled_time',
-                               'strength','rank','similarity','retrieval_reason','may_initiate')},
+                               'strength','rank','similarity','retrieval_reason','landmark','may_initiate')},
                              ensure_ascii=False, sort_keys=True)
         key = hashlib.sha256((pipeline.config.models.embedding + content).encode()).hexdigest()
         if kind == 'fact':
@@ -130,9 +130,9 @@ def cap_candidates(pipeline, candidates, text, recent, retrieved):
     # Check shares this durable cache. Only the background worker may fill it.
     documents = source_documents(pipeline,[m for m in items if 'similarity' not in m])
     vectors = cached_source_vectors(pipeline, documents)
-    # Unindexed episodes can enter through today's allotment without a new embedding call.
+    # Today's allotment and landmarks can use saved metadata without warming a vector.
     missing = [entry for entry in documents
-               if entry[3] not in vectors and entry[1].get('retrieval_reason') != 'today']
+               if entry[3] not in vectors and entry[1].get('retrieval_reason') not in ('today', 'landmark')]
     if missing:
         pipeline._embedding_warmer.request(missing)
     if len(items) <= cfg.candidate_max:
@@ -157,9 +157,9 @@ def cap_candidates(pipeline, candidates, text, recent, retrieved):
         # M4's archive gate already selected strong cues. Retain its up-to-two
         # originals inside the memory allotment, including exact fact sources.
         if kind == 'memory':
-            group.sort(key=lambda m:(m.get('status') != 'archived', *rank(m)))
+            group.sort(key=lambda m:(m.get('retrieval_reason') == 'landmark', m.get('status') != 'archived', *rank(m)))
         else:
-            group.sort(key=rank)
+            group.sort(key=lambda m:(m.get('retrieval_reason') == 'landmark', *rank(m)))
         slots = min(minimum, cfg.candidate_max - len(selected))
         selected.extend(group[:slots])
     chosen = {m['ref'] for m in selected}
@@ -168,6 +168,12 @@ def cap_candidates(pipeline, candidates, text, recent, retrieved):
         today = (m for m in items if m['ref'] not in chosen and m.get('retrieval_reason') == 'today')
         selected.extend(sorted(today, key=episode_recency, reverse=True)[:today_slots])
         chosen = {m['ref'] for m in selected}
+    landmark_slots = min(2, cfg.candidate_max - len(selected))
+    if landmark_slots:
+        landmarks = [m for m in items if m['ref'] not in chosen
+                     and (m.get('landmark') or m.get('retrieval_reason') == 'landmark')]
+        selected.extend(landmarks[:landmark_slots])
+        chosen.update(m['ref'] for m in landmarks[:landmark_slots])
     selected.extend(sorted((m for m in items if m['ref'] not in chosen), key=rank)[:cfg.candidate_max-len(selected)])
     return selected
 

@@ -132,11 +132,11 @@ class FakeLLMClient:
 
     @metered
     def decide(self, model, input_text, questions):
-        from cbs.llm.decision import run_decision, DecisionError
+        from cbs.llm.decision import MAX_QUESTIONS_PER_REQUEST, run_decision, DecisionError
         # Assign scripts before parallel dispatch so thread scheduling cannot
         # swap responses between batches in offline tests.
         names = list(questions)
-        size = 1000 if model.startswith('gemini/') else 32
+        size = MAX_QUESTIONS_PER_REQUEST
         scripts = {names[i]: self.decision_responses.pop(0) if self.decision_responses else None
                    for i in range(0, len(names), size)}
         def send(batch):
@@ -366,15 +366,17 @@ class RoutingLLMClient:
 
     @metered
     def decide(self, model, input_text, questions):
+        from cbs.config import DECISION_MODELS, OPENROUTER_DECISION_MODEL
         from cbs.llm.decision import DecisionHTTPClient, DecisionError
         name, _ = self._split(model)
-        if model not in ('openrouter/google/gemini-decision-1', 'gemini/gemini-decision-1'):
+        if model not in DECISION_MODELS:
             raise DecisionError('model')
-        if name == 'openrouter' and self._config.llm.zdr_only:
+        zdr = name == 'openrouter' and bool(self._config.llm.zdr_only)
+        if zdr and model != OPENROUTER_DECISION_MODEL:
             raise DecisionError('zdr_only')
-        key = (name, 'decision')
+        key = (name, 'decision', zdr)
         if key not in self._clients:
-            self._clients[key] = DecisionHTTPClient(self._config, name,
+            self._clients[key] = DecisionHTTPClient(self._config, name, zdr=zdr,
                 **({'api_key': self._credentials[name]} if name in self._credentials else {}))
         return self._clients[key].decide(model, self.sanitize_text(input_text), questions)
 

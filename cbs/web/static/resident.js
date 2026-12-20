@@ -2,6 +2,7 @@ import {saveOnEdit} from './settings-save.js';
 // Native state is authoritative: document.visibilityState alone misses an unfocused window.
 export const isResident=()=>typeof window.__TAURI__?.core?.invoke==='function';
 export function isRemoteClient(){
+  if(globalThis.document?.documentElement.hasAttribute('data-remote-client'))return true;
   if(isResident())return false;
   const host=globalThis.location?.hostname?.toLowerCase()||'';
   return !['','127.0.0.1','localhost','::1','[::1]'].includes(host);

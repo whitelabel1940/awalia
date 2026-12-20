@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {readFileSync} from 'node:fs';
 const require=createRequire(import.meta.url),{JSDOM}=require('../.tmp/m9b_dom/node_modules/jsdom');
-const dom=new JSDOM(readFileSync(new URL('../cbs/web/static/index.html',import.meta.url),'utf8'),{url:'https://unit.invalid/#talk',runScripts:'outside-only',pretendToBeVisual:true});
+const dom=new JSDOM(readFileSync(new URL('../cbs/web/static/index.html',import.meta.url),'utf8'),{url:'http://localhost/#talk',runScripts:'outside-only',pretendToBeVisual:true});
 for(const key of ['window','document','location','localStorage','history'])globalThis[key]=dom.window[key];
 window.scrollTo=()=>{};
 const polls=[];globalThis.setInterval=fn=>{polls.push(fn);return {unref(){}};};
@@ -49,9 +49,9 @@ await import('../cbs/web/static/user.js');await tick();
 assert($('llm-failures').hidden);
 function send(text){$('message').value=text;$('composer').dispatchEvent(new window.Event('submit',{cancelable:true}));}
 send('SSE でも失われない文');await tick();
-assert.equal($('message').value,'SSE でも失われない文');assert(!$('send').disabled);assert($('error').textContent.includes('上限'));assert.equal($('error').querySelector('a').href,limit.link.url);assert(!$('llm-failures').hidden);assert(document.querySelector('.mine').textContent.includes('失われない文'));assert(!document.querySelector('.thinking'));
+assert.equal($('message').value,'SSE でも失われない文');assert(!$('send').disabled);assert($('error').textContent.includes('上限'));assert.equal($('error').querySelector('a').href,limit.link.url);assert(!$('llm-failures').hidden);assert.equal(document.querySelectorAll('.mine').length,0,'failed turn is omitted from talk view to avoid duplicate bubbles on retry');assert(!document.querySelector('.thinking'));
 mode='http';send('HTTP でも失われない文');await tick();
-assert.equal($('message').value,'HTTP でも失われない文');assert.equal($('error').querySelector('a').href,limit.link.url);assert.equal(submitted.length,2);
+assert.equal($('message').value,'HTTP でも失われない文');assert.equal($('error').querySelector('a').href,limit.link.url);assert.equal(submitted.length,2);assert.equal(document.querySelectorAll('.mine').length,0);
 // Backend state drives the banner, including failures occurring while no chat request runs.
 notices=[];await refreshFailures();assert($('llm-failures').hidden);
 notices=[{...model,message:'ソラが話せない状態です: '+model.message}];

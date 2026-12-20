@@ -18,7 +18,7 @@ dom.window.Date=FixedDate;
 for(const key of ['window','document','location','localStorage'])globalThis[key]=dom.window[key];
 window.scrollTo=()=>{};window.HTMLElement.prototype.scrollIntoView=function(){};
 const timers=new Map(),realTimeout=globalThis.setTimeout,realClear=globalThis.clearTimeout;let serial=0;
-globalThis.setTimeout=(fn,ms,...args)=>{if(ms>=1000){const id=++serial;timers.set(id,{fn,ms});return id;}return realTimeout(fn,ms,...args);};
+globalThis.setTimeout=(fn,ms,...args)=>{if(ms>=600){const id=++serial;timers.set(id,{fn,ms});return id;}return realTimeout(fn,ms,...args);};
 globalThis.clearTimeout=id=>{if(!timers.delete(id))realClear(id);};
 const cfg=JSON.parse(execFileSync('.venv/Scripts/python.exe',['-c',"import json; from pathlib import Path; from cbs.config import load_config; print(json.dumps(load_config(data_dir=Path('.tmp/hb1/node_config')).model_dump()))"],{encoding:'utf8'}));
 Object.assign(cfg,{ai_ready:true,connection_verified:true,warnings:[],keys:{},reindex_required:false,tts:null});
@@ -61,7 +61,7 @@ assert(!document.getElementById('send').disabled);assert.equal(document.querySel
 // A successful fast reply deliberately retains the read-receipt timer. Advance
 // it explicitly before asserting the number of background polling timers.
 assert.equal(timers.size,1);const [readId,readTimer]=timers.entries().next().value;
-assert.equal(readTimer.ms,cfg.display?.read_seconds*1000||1200);timers.delete(readId);readTimer.fn();
+assert.equal(readTimer.ms,cfg.display.read_seconds*1000);timers.delete(readId);readTimer.fn();
 assert(document.querySelector('.mine .read-receipt'));
 assert.equal(document.querySelector('.mine time').dateTime,new FixedDate().toISOString());
 assert.equal(document.querySelector('.mine time').textContent,`${process.argv[2]}:00`);

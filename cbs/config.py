@@ -9,8 +9,16 @@ from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_valid
 
 from cbs.paths import ROOT, resolve_paths
 
+OPENROUTER_DECISION_MODEL = "openrouter/google/gemini-decision-2"
+GEMINI_DECISION_MODEL = "gemini/gemini-decision-2"
+LEGACY_DECISION_MODELS = {
+    "openrouter/google/gemini-decision-1": OPENROUTER_DECISION_MODEL,
+    "gemini/gemini-decision-1": GEMINI_DECISION_MODEL,
+}
+DECISION_MODELS = (OPENROUTER_DECISION_MODEL, GEMINI_DECISION_MODEL, *LEGACY_DECISION_MODELS)
+
 SIMPLE_MODELS = {
-    "decision": "openrouter/google/gemini-decision-1",
+    "decision": OPENROUTER_DECISION_MODEL,
     "actor": "openrouter/google/gemini-3.8-flash",
     "judge": "openrouter/openai/gpt-6-luna",
     "steward": "openrouter/openai/gpt-6-luna",
@@ -59,7 +67,7 @@ class Models(BaseModel):
     @field_validator('decision')
     @classmethod
     def decision_model(cls, value):
-        if value not in (None, '', 'openrouter/google/gemini-decision-1', 'gemini/gemini-decision-1'):
+        if value not in (None, '', *DECISION_MODELS):
             raise ValueError('場面の読み取りのサービス・モデルを確認してください。')
         return value
 
@@ -341,6 +349,12 @@ class VoiceStyle(BaseModel):
     values: dict[str, str] = Field(default_factory=dict)
 
 
+LEGACY_SPEECH_EMOJI = {
+    'neutral': '', 'smile': '😊', 'shy': '😳', 'surprised': '😮',
+    'sad': '😢', 'troubled': '😟', 'thinking': '🤔', 'pout': '😠',
+}
+
+
 class TTSConfig(BaseModel):
     model_config = {'extra': 'forbid'}
     enabled: bool = False
@@ -351,12 +365,18 @@ class TTSConfig(BaseModel):
     model: str = ''  # External servers only.
     local_model: Literal['auto', 'q8_0', 'q4_k'] = 'auto'
     device: Literal['auto', 'gpu', 'cpu'] = 'auto'
-    duration_scale: float = Field(default=0.8, ge=0.5, le=2.0, allow_inf_nan=False)
+    duration_scale: float = Field(default=1.0, ge=0.5, le=2.0, allow_inf_nan=False)
     cache_days: int = Field(default=7, ge=0, le=365)
     styles: dict[str, VoiceStyle] = Field(default_factory=lambda: {
-        'speech.cpp': VoiceStyle(mode='emoji', values={
-            'neutral': '', 'smile': '😊', 'shy': '😳', 'surprised': '😮',
-            'sad': '😢', 'troubled': '😟', 'thinking': '🤔', 'pout': '😠'}),
+        'speech.cpp': VoiceStyle(mode='instructions', values={
+            'neutral': '',
+            'smile': '明るく楽しそうに、優しく微笑みながら自然に話す。',
+            'shy': '少し照れながら、柔らかく控えめに話す。',
+            'surprised': '驚いた調子で、少し弾むように話す。',
+            'sad': '少し寂しげで、落ち着いた優しい調子で話す。',
+            'troubled': '少し困ったように、気遣う調子で話す。',
+            'thinking': '少し考えながら、ゆったりとした調子で話す。',
+            'pout': '少しすねたように、親しみのある調子で話す。'}),
         'external': VoiceStyle()})
 
     @field_validator('base_url')
@@ -452,8 +472,8 @@ class FirstRunConfig(BaseModel):
 class DisplayConfig(BaseModel):
     split_replies: bool = True
     delay_user: bool = False
-    read_seconds: float = Field(default=1.2, ge=0, le=30, allow_inf_nan=False)
-    typing_seconds: float = Field(default=2.5, ge=0, le=30, allow_inf_nan=False)
+    read_seconds: float = Field(default=0.6, ge=0, le=30, allow_inf_nan=False)
+    typing_seconds: float = Field(default=1.3, ge=0, le=30, allow_inf_nan=False)
     user_delay_seconds: float = Field(default=1.0, ge=0, le=5, allow_inf_nan=False)
     bubble_max_seconds: float = Field(default=1.5, ge=0, le=5, allow_inf_nan=False)
     # Shape-only split: at least two sentences and this many characters -> 2 bubbles; this many -> up to 3.
@@ -546,10 +566,22 @@ class StorageConfig(BaseModel):
     full_trace_days: int = Field(default=2, ge=0)
 
 
-def overlay(base, values):
+def overlay(base, values, *, _path=()):
     result = dict(base)
     for key, value in values.items():
-        result[key] = overlay(result.get(key, {}), value) if isinstance(value, dict) else value
+        if not isinstance(value, dict):
+            result[key] = value
+            continue
+        previous = result.get(key, {})
+        path = (*_path, key)
+        if path == ('tts', 'styles', 'speech.cpp') and isinstance(previous, dict) and 'mode' in value:
+            mode, previous_mode = value['mode'], previous.get('mode')
+            # Partial legacy settings inherit the old emoji table, even when the bundled table uses captions.
+            if mode == 'emoji' and previous_mode != 'emoji':
+                previous = {**previous, 'values': LEGACY_SPEECH_EMOJI}
+            elif mode != 'emoji' and previous_mode == 'emoji':
+                previous = {**previous, 'values': TTSConfig().styles['speech.cpp'].values}
+        result[key] = overlay(previous, value, _path=path)
     return result
 
 
@@ -621,10 +653,16 @@ def load_config(path: Path = ROOT / "config.toml", *, data_dir=None, secrets_dir
         load_secrets(data_dir / 'secrets.env')
     if not without_keys:
         load_secrets(Path(secrets_dir or data_dir) / 'secrets.env', skip=trial_names)
+    advanced_routes = (values.get('models', {}), values['llm'].get('advanced_models', {}))
     # SP2: migrate the old local selection, including the saved advanced-mode draft.
-    for models in (values.get('models', {}), values.get('llm', {}).get('advanced_models', {})):
+    for models in advanced_routes:
         if models.get('stt') == 'local/kotoba-whisper':
             models['stt'] = 'local/haas-ja'
+    simple = values.get('simple', {})
+    for models in (*advanced_routes, simple, simple.get('models', {})):
+        model = models.get('decision')
+        if isinstance(model, str) and model in LEGACY_DECISION_MODELS:
+            models['decision'] = LEGACY_DECISION_MODELS[model]
     config = apply_llm_mode(Config.model_validate(values))
     config._data_dir = data_dir
     config._characters_root = characters_root

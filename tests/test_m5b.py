@@ -167,11 +167,13 @@ def test_archived_threshold_digest_packet_and_actual_recall(pipeline):
             pipeline.config.memory.archived_margin = margin
             pipeline.client.embedding_responses = [[query]]
             candidates = retrieve(pipeline, "花火", [])
-            assert any(c["ref"] == f"memory:{old}" for c in candidates) == expected
+            assert any(c["ref"] == f"memory:{old}" and c.get('retrieval_reason') != 'landmark'
+                       for c in candidates) == expected
             assert any(c["ref"] == "digest:1" for c in candidates)
         pipeline.config.memory.archived_margin = 0.6
         pipeline.client.embedding_responses = [[[1.0, 0.0]]]
-        assert all(c["ref"] != "memory:1" for c in retrieve(pipeline, "花火", []))
+        assert all(c["ref"] != "memory:1" or c.get('retrieval_reason') == 'landmark'
+                   for c in retrieve(pipeline, "花火", []))
         pipeline.client.json_responses = [{"memory_use": [use("digest:1")]}, problems({**EMPTY, "used_memories": ["digest:1", "memory:1"]})]
         pipeline.client.extract_responses = [extraction({**EMPTY, "used_memories": ["digest:1", "memory:1"]})]
         result = pipeline.run(pipeline.store.create_session('fixture')["id"], "花火")
@@ -218,7 +220,8 @@ def test_archived_gate_excludes_episode_and_derivatives(pipeline, query, scores,
         pipeline.client.embedding_responses = [[[1.0, 0.0]]]
         candidates = retrieve(pipeline, query, [])
 
-    archived = [candidate for candidate in candidates if candidate.get("status") == "archived"]
+    archived = [candidate for candidate in candidates if candidate.get("status") == "archived"
+                and candidate.get('retrieval_reason') != 'landmark']
     assert [candidate["ref"] for candidate in archived] == ([f"memory:{old}"] if recalls_old else [])
     if recalls_old:
         assert "retrieval_reason" not in archived[0]

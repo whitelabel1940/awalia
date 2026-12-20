@@ -25,5 +25,5 @@ const root=document.getElementById('screen');reset();await import('../cbs/web/st
 assert.equal(document.getElementById('error').textContent,'');assert(root.querySelector('h2')?.textContent.startsWith('今の'),kind+' boots through wizard.js');assert.equal(root.querySelector('.chapter-caption span'),null);assert.equal(root.querySelectorAll('.chapter-progress > span').length,1);assert.equal(root.querySelectorAll('.chapter-step-label').length,1);assert(!root.querySelector('.optional-start'));
 assert(!root.querySelector('.setup-helper'),kind+' settings entry excludes help');
 if(kind==='input')assert(root.textContent.includes('自動（おすすめ）'));
-if(kind==='voice')assert(root.textContent.includes('自動（GPUならq8、CPUならq4）'));
+if(kind==='voice')assert(root.textContent.includes('自動（GPUならv5・CPUなら高速v5-MF）'));
 assert(!calls.some(c=>c.method==='PUT'));console.log('PASS ST1 wizard.js entry '+kind);process.exit(0);

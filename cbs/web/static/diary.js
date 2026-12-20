@@ -3,14 +3,14 @@ import {knowingScreen} from './knowing.js';
 import {daysHeader} from './note-header.js';
 import {shareDialog} from './share.js';
 
-export async function diaryScreen(parent,note,refresh){
-  daysHeader(parent,note.days,note.nearby_days);
+export async function diaryScreen(parent,note,refresh,{readOnly=false}={}){
+  daysHeader(parent,note.days,note.nearby_days,{readOnly});
   const section=node('section',undefined,'set');section.append(node('h3','ふたりの日記'));parent.append(section);
   if(!note.diaries?.length)section.append(node('p','話した日のことを、翌日から少しずつ書き留めます。','muted'));
   for(const entry of note.diaries||[]){
     const article=node('article',undefined,'card set diary-entry'),date=node('time',entry.day);date.dateTime=entry.day;
     const heading=node('div',undefined,'row diary-date');heading.append(date);
-    if(note.share_enabled!==false){const share=action(heading,'シェア',()=>shareDialog({where:'diary',entry}));share.classList.add('diary-share');share.prepend(icon('share'));}
+    if(!readOnly&&note.share_enabled!==false){const share=action(heading,'シェア',()=>shareDialog({where:'diary',entry}));share.classList.add('diary-share');share.prepend(icon('share'));}
     article.append(heading,node('p',entry.summary));
     const comment=node('div',undefined,'set');comment.append(node('h4',`${note.name}からの一言`),node('p',entry.partner_comment));article.append(comment);
     const userComment=node('div',undefined,'set diary-user-comment');article.append(userComment);
@@ -38,5 +38,5 @@ export async function diaryScreen(parent,note,refresh){
     }
     display();article.append(status);section.append(article);
   }
-  await knowingScreen(parent,note.knowing||{understandings:[],facts:[]},note.name,refresh,{shared:true});
+  await knowingScreen(parent,note.knowing||{understandings:[],facts:[]},note.name,refresh,{shared:true,readOnly});
 }

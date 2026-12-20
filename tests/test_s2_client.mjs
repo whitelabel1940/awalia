@@ -38,9 +38,9 @@ const order=[...document.querySelectorAll('.srow')].map(e=>e.querySelector('labe
 assert(order.indexOf('会話のサービス')<order.indexOf('場面の読み取りのサービス'));
 assert(order.indexOf('場面の読み取りのサービス')<order.indexOf('返事の確認のサービス'));
 assert.deepEqual([...control('場面の読み取りのサービス').options].map(e=>e.value),['openrouter','gemini','none']);
-input('場面の読み取りのサービス','gemini');assert.equal(control('場面の読み取りのモデル名').value,'gemini-decision-1');assert.equal(control('AI の組み合わせ').value,'custom');
+input('場面の読み取りのサービス','gemini');assert.equal(control('場面の読み取りのモデル名').value,'gemini-decision-2');assert.equal(control('AI の組み合わせ').value,'custom');
 input('場面の読み取りのサービス','none');assert(control('場面の読み取りのモデル名').disabled);
-input('場面の読み取りのサービス','openrouter');assert.equal(control('場面の読み取りのモデル名').value,'google/gemini-decision-1');
+input('場面の読み取りのサービス','openrouter');assert.equal(control('場面の読み取りのモデル名').value,'google/gemini-decision-2');
 assert.equal(control('AI の組み合わせ').value,'mixed');
 assert(document.body.textContent.includes('Haas-ja は日本語向けの高速な文字起こし'));
 assert(!document.body.textContent.includes('whisper.cpp'));

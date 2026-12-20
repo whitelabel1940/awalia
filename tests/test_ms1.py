@@ -88,7 +88,7 @@ def test_impressions_reach_only_turn_memory_fields(pipeline, monkeypatch, decisi
     use = {'ref': selected_ref, 'relevant_now': 'yes', 'counterevidence': 'yes', 'continuation': 'no'}
     client = pipeline.client = FakeLLMClient(json_responses=[{'memory_use': [use]}, {'problems': []}])
     decision_input = []
-    pipeline.config.models.decision = 'gemini/gemini-decision-1' if decision else ''
+    pipeline.config.models.decision = 'gemini/gemini-decision-2' if decision else ''
     if decision:
         decide = client.decide
 

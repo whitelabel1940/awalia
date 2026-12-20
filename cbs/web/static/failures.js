@@ -1,7 +1,7 @@
 import {api, $, node, failureText} from './ui.js';
 
 export function showFailures(notices) {
-  const banner=$('llm-failures');if(!banner)return;
+  const banner=$('llm-failures');if(!banner||banner.closest('.remote-locked'))return;
   banner.replaceChildren();
   for(const notice of notices){const line=node('p');failureText(line,notice);banner.append(line);}
   banner.hidden=notices.length===0 || !['','#talk'].includes(location.hash);

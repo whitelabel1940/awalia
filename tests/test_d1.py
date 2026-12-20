@@ -3,8 +3,8 @@ import json
 import pytest
 
 from cbs.config import load_config
-from cbs.decision import prejudge, questions_for
-from cbs.llm import FakeLLMClient
+from cbs.decision import prejudge, questions_for, skip_reason
+from cbs.llm import FakeLLMClient, RoutingLLMClient
 from cbs.llm.decision import DecisionError, decode
 
 
@@ -87,7 +87,7 @@ def test_probe_describes_past_targets_with_and_without_aspect(character):
 
 @pytest.mark.parametrize('failure', [TimeoutError(), ConnectionError(), DecisionError('http', status=503), {'answers': {}}])
 def test_pipeline_fallback(pipeline, failure):
-    pipeline.config.models.decision = 'openrouter/google/gemini-decision-1'
+    pipeline.config.models.decision = 'openrouter/google/gemini-decision-2'
     pipeline.client = FakeLLMClient(decision_responses=[failure], json_responses=[{'user_disclosure': 'yes'}, {'problems': []}])
     result = pipeline.run(pipeline.store.create_session('fixture')['id'], 'hello')
     pipeline.wait_for_steward()
@@ -108,10 +108,18 @@ def test_zdr_skips_decision(pipeline):
     trace = pipeline.store.get_trace(result['turn_id'])['Pre-Judge']
     assert trace['used'] == 'judge' and 'zdr_only' in trace['decision']['skip_reason']
     assert len(pipeline.client.decision_responses) == 1
+    assert 'zdr_only' in skip_reason(pipeline.config)
+    route = RoutingLLMClient(pipeline.config)
+    with pytest.raises(DecisionError) as exc:
+        route.decide(pipeline.config.models.decision, '{}', {'q': {'type': 'noul'}})
+    assert exc.value.trace['failure_kind'] == 'zdr_only'
 
 
-@pytest.mark.parametrize('model,count,expected', [('openrouter/google/gemini-decision-1', 65, [32,32,1]),
-                                                 ('gemini/gemini-decision-1', 1001, [1000,1])])
+@pytest.mark.parametrize('model,count,expected', [
+    ('openrouter/google/gemini-decision-2', 153, [153]),
+    ('openrouter/google/gemini-decision-2', 1001, [1000, 1]),
+    ('gemini/gemini-decision-2', 1001, [1000, 1]),
+])
 def test_batches_and_accounting(pipeline, model, count, expected):
     from cbs.costs import bind
     from cbs.llm.cost import for_step
@@ -124,6 +132,7 @@ def test_batches_and_accounting(pipeline, model, count, expected):
         index += size
     client = bind(FakeLLMClient(decision_responses=responses), pipeline.store, pipeline.config)
     result = for_step(client, 'pre_judge', 'chat').decide(model, '{}', q)
+    assert result.trace()['request_count'] == len(expected)
     assert [len(b['questions']) for b in result.batches] == expected
     assert len(result.values) == count
     client.costs.flush()
@@ -132,6 +141,15 @@ def test_batches_and_accounting(pipeline, model, count, expected):
     assert row['role'] == 'pre_judge' and row['purpose'] == 'chat'
     assert row['input_tokens'] == len(expected)*100
     assert row['usd'] == pytest.approx(.02*len(expected) if model.startswith('openrouter') else len(expected)*100*.1/1e6)
+
+
+def test_gemini_decision_2_cost(pipeline):
+    from cbs.costs import estimate
+
+    counts, usd = estimate('gemini', 'gemini/gemini-decision-2',
+                           {'input_tokens': 1_000_000, 'output_tokens': 500}, pipeline.config.costs)
+    assert counts == (1_000_000, 500, 0, 0)
+    assert usd == pytest.approx(0.10)
 
 
 @pytest.mark.parametrize('answer', [None, {'type': 'noul', 'noul': True}, {'type': 'noul', 'noul': float('nan')},
@@ -172,7 +190,29 @@ def test_legacy_settings(tmp_path, preset):
     assert load_config(data_dir=tmp_path).models.decision == ''
 
 
-@pytest.mark.parametrize('value', ['openai/gemini-decision-1','local/model','gemini/wrong','openrouter/gemini-decision-1'])
+@pytest.mark.parametrize('mode', ['simple', 'advanced'])
+def test_load_config_migrates_decision_1(tmp_path, mode):
+    from cbs.web.settings_api import toml_text
+
+    old_openrouter = 'openrouter/google/gemini-decision-1'
+    old_gemini = 'gemini/gemini-decision-1'
+    settings = tmp_path / 'settings.toml'
+    contents = toml_text({
+        'llm': {'mode': mode, 'zdr_only': True, 'advanced_models': {'decision': old_openrouter}},
+        'models': {'decision': old_gemini},
+        'simple': {'decision': old_openrouter, 'models': {'decision': old_openrouter}},
+    })
+    settings.write_text(contents, encoding='utf-8')
+
+    config = load_config(data_dir=tmp_path)
+    assert config.models.decision == ('openrouter/google/gemini-decision-2' if mode == 'simple' else 'gemini/gemini-decision-2')
+    assert config.llm.advanced_models['decision'] == 'openrouter/google/gemini-decision-2'
+    assert config.simple.decision == config.simple.models['decision'] == 'openrouter/google/gemini-decision-2'
+    assert config.llm.zdr_only
+    assert settings.read_text(encoding='utf-8') == contents
+
+
+@pytest.mark.parametrize('value', ['openai/gemini-decision-2','local/model','gemini/wrong','openrouter/gemini-decision-2'])
 def test_invalid_config(pipeline, tmp_path, value):
     from cbs.web.settings_api import settings_candidate
     with pytest.raises(ValueError):
@@ -182,28 +222,29 @@ def test_invalid_config(pipeline, tmp_path, value):
 def test_disabled_config_and_connection(pipeline, tmp_path):
     from cbs.web.settings_api import settings_candidate
     from shared_helpers import api
-    for value in ('', None, 'gemini/gemini-decision-1', 'openrouter/google/gemini-decision-1'):
+    for value in ('', None, 'gemini/gemini-decision-2', 'openrouter/google/gemini-decision-2',
+                  'gemini/gemini-decision-1', 'openrouter/google/gemini-decision-1'):
         new = settings_candidate(pipeline.config, {'llm': {'mode':'advanced'}, 'models': {'decision':value}}, tmp_path)
         assert new.models.decision == ('' if value is None else value)
     web = api(pipeline, tmp_path)
     disabled = web.put('/api/settings', json={'llm': {'mode':'advanced'}, 'models': {'decision':None}})
     assert disabled.status_code == 200
     assert load_config(data_dir=tmp_path/'settings').models.decision == ''
-    result = web.post('/api/settings/connection', json={'settings': {'llm': {'mode':'advanced'}, 'models': {'decision':'gemini/gemini-decision-1'}}})
+    result = web.post('/api/settings/connection', json={'settings': {'llm': {'mode':'advanced'}, 'models': {'decision':'gemini/gemini-decision-2'}}})
     assert result.status_code == 200
     assert len([c for c in pipeline.client.calls if c.get('role') == 'decision']) == 1
     pipeline.client.decision_responses = [TimeoutError('sensitive exception must not escape')]
-    result = web.post('/api/settings/connection', json={'settings': {'models': {'decision':'gemini/gemini-decision-1'}}})
+    result = web.post('/api/settings/connection', json={'settings': {'models': {'decision':'gemini/gemini-decision-2'}}})
     assert result.status_code == 422 and 'sensitive' not in result.text
 
 
 def test_legacy_custom_simple(tmp_path):
     # Simple mode always has the OpenRouter key, so a different conversation model still gets the Decision route.
     (tmp_path/'settings.toml').write_text('[llm]\nmode="simple"\n[simple]\nactor="openrouter/custom/model"\n', encoding='utf-8')
-    assert load_config(data_dir=tmp_path).models.decision == 'openrouter/google/gemini-decision-1'
+    assert load_config(data_dir=tmp_path).models.decision == 'openrouter/google/gemini-decision-2'
 
 
-@pytest.mark.parametrize('value', ['', None, 'openrouter/google/gemini-decision-1'])
+@pytest.mark.parametrize('value', ['', None, 'openrouter/google/gemini-decision-2'])
 def test_simple_decision_save_and_reload(pipeline, tmp_path, value):
     import tomllib
     from cbs.config import apply_llm_mode
@@ -225,24 +266,22 @@ def test_simple_decision_save_and_reload(pipeline, tmp_path, value):
     assert reloaded.llm.advanced_models['decision'] == advanced
 
 
-@pytest.mark.parametrize('decision,zdr,uses_gd1', [('', False, False), ('', True, False),
-    ('openrouter/google/gemini-decision-1', True, False), ('openrouter/google/gemini-decision-1', False, True)])
-def test_simple_decision_connection_and_reply(pipeline, tmp_path, decision, zdr, uses_gd1):
+@pytest.mark.parametrize('zdr', [False, True])
+@pytest.mark.parametrize('decision', ['', 'openrouter/google/gemini-decision-2'])
+def test_simple_decision_connection_and_reply(pipeline, tmp_path, decision, zdr):
     from shared_helpers import api
 
     web = api(pipeline, tmp_path)
     settings = {'llm': {'mode': 'simple', 'zdr_only': zdr}, 'simple': {'decision': decision}}
     assert web.post('/api/settings/connection', json={'settings': settings}).status_code == 200
-    assert sum(c.get('role') == 'decision' for c in pipeline.client.calls) == int(uses_gd1)
+    assert sum(c.get('role') == 'decision' for c in pipeline.client.calls) == int(bool(decision))
     assert web.put('/api/settings', json=settings).status_code == 200
     assert pipeline.config.models.decision == decision
-    if not uses_gd1:
-        pipeline.client.calls.clear()
-        pipeline.client.text_responses.append('offline reply')
-        result = pipeline.run(pipeline.store.create_session('fixture')['id'], 'hello')
-        pipeline.wait_for_steward()
-        assert pipeline.store.get_trace(result['turn_id'])['Pre-Judge']['used'] == 'judge'
-        assert not any(c.get('role') == 'decision' for c in pipeline.client.calls)
+    pipeline.client = AnsweringFake(json_responses=[{'problems': []}]) if decision else FakeLLMClient()
+    result = pipeline.run(pipeline.store.create_session('fixture')['id'], 'hello')
+    pipeline.wait_for_steward()
+    assert pipeline.store.get_trace(result['turn_id'])['Pre-Judge']['used'] == ('decision' if decision else 'judge')
+    assert any(c.get('role') == 'decision' for c in pipeline.client.calls) == bool(decision)
 
 
 def test_simple_decision_rejects_other_models(pipeline, tmp_path):
@@ -250,7 +289,7 @@ def test_simple_decision_rejects_other_models(pipeline, tmp_path):
     from shared_helpers import api
 
     web = api(pipeline, tmp_path)
-    for model in ('gemini/gemini-decision-1', 'openrouter/google/another-model', ' '):
+    for model in ('gemini/gemini-decision-2', 'openrouter/google/gemini-decision-1', 'openrouter/google/another-model', ' '):
         with pytest.raises(ValueError):
             SimpleConfig(decision=model)
         settings = {'llm': {'mode': 'simple'}, 'simple': {'decision': model}}
@@ -261,13 +300,12 @@ def test_simple_decision_rejects_other_models(pipeline, tmp_path):
 class AnsweringFake(FakeLLMClient):
     def decide(self, model, input_text, questions):
         # Generate finite scripted answers from the actual candidate names, not semantics.
-        items = list(questions.items())
-        self.decision_responses = [answers(dict(items[i:i+32]), user_disclosure=True) for i in range(0, len(items), 32)]
+        self.decision_responses = [answers(questions, user_disclosure=True)]
         return super().decide(model, input_text, questions)
 
 
 def test_pipeline_uses_decision_and_omits_body(pipeline):
-    pipeline.config.models.decision = 'openrouter/google/gemini-decision-1'
+    pipeline.config.models.decision = 'openrouter/google/gemini-decision-2'
     pipeline.client = AnsweringFake(json_responses=[{'problems': []}])
     result = pipeline.run(pipeline.store.create_session('fixture')['id'], 'hello')
     pipeline.wait_for_steward()
@@ -282,7 +320,7 @@ def test_pipeline_uses_decision_and_omits_body(pipeline):
 def test_proactive_bypasses_decision(pipeline):
     from threading import Event
     from cbs.autonomy import Proactive
-    pipeline.config.models.decision = 'openrouter/google/gemini-decision-1'
+    pipeline.config.models.decision = 'openrouter/google/gemini-decision-2'
     pipeline.client = FakeLLMClient(decision_responses=[AssertionError('must not call')], json_responses=[{'problems': []}])
     result = pipeline.proactive_reply(pipeline.store.create_session('fixture')['id'],
                                       Proactive(speak=True, reason='test'), Event())
@@ -290,10 +328,16 @@ def test_proactive_bypasses_decision(pipeline):
     assert result and len(pipeline.client.decision_responses) == 1
 
 
-@pytest.mark.parametrize('model', ['openrouter/google/gemini-decision-1', 'gemini/gemini-decision-1'])
-def test_request_shapes_and_no_credentials_in_trace(pipeline, model, monkeypatch):
-    from cbs.llm import RoutingLLMClient
+@pytest.mark.parametrize('model,count,expected,zdr_modes', [
+    ('openrouter/google/gemini-decision-2', 153, [153], [False, True, False]),
+    ('openrouter/google/gemini-decision-2', 1001, [1000, 1], [True]),
+    ('gemini/gemini-decision-2', 1, [1], [True]),
+    ('openrouter/google/gemini-decision-1', 1, [1], [False]),
+    ('gemini/gemini-decision-1', 1, [1], [True]),
+])
+def test_request_shapes_and_no_credentials_in_trace(pipeline, model, count, expected, zdr_modes, monkeypatch):
     import httpx
+    import ssl
 
     class HTTPFake(FakeLLMClient):
         def post(self, endpoint, *, headers, json):
@@ -306,22 +350,36 @@ def test_request_shapes_and_no_credentials_in_trace(pipeline, model, monkeypatch
         captured.update(options)
         return fake
     monkeypatch.setattr(httpx, 'Client', http_client)
-    pipeline.config.llm.tls_strict = False
-    route = RoutingLLMClient(pipeline.config, credentials={model.split('/')[0]: 'synthetic-memory-only'})
-    q = {'test': {'type': 'noul', 'instructions': 'test'}}
-    result = route.decide(model, '{"original_messages": []}', q)
-    call = fake.calls[0]
-    assert captured['verify'].check_hostname
-    import ssl
-    assert not captured['verify'].verify_flags & ssl.VERIFY_X509_STRICT
-    assert captured['follow_redirects'] is False
-    if model.startswith('gemini'):
-        assert call['endpoint'] == 'https://generativelanguage.googleapis.com/v1beta/decisions'
-        assert call['headers'] == {'x-goog-api-key': 'synthetic-memory-only'}
-        assert call['json'] == {'model': 'gemini-decision-1', 'input': '{"original_messages": []}', 'questions': q}
-    else:
-        assert call['endpoint'].endswith('/api/v1/systemone')
-        assert call['headers'] == {'Authorization': 'Bearer synthetic-memory-only'}
-        assert call['json'] == {'model': 'google/gemini-decision-1', 'state': {'original_messages': []}, 'questions': q}
-    assert 'synthetic-memory-only' not in json.dumps(result.trace())
-    assert 'original_messages' not in json.dumps(result.trace())
+    config = pipeline.config
+    config.models.decision = model
+    config.llm.tls_strict = False
+    provider, bare_model = model.split('/', 1)
+    route = RoutingLLMClient(config, credentials={provider: 'synthetic-memory-only'})
+    q = {f'q{i}': {'type': 'noul', 'instructions': 'test'} for i in range(count)}
+    state = '{"original_messages": []}'
+    for zdr in zdr_modes:
+        config.llm.zdr_only = zdr
+        assert skip_reason(config) is None
+        fake.calls.clear()
+        result = route.decide(model, state, q)
+        assert captured['verify'].check_hostname
+        assert not captured['verify'].verify_flags & ssl.VERIFY_X509_STRICT
+        assert captured['follow_redirects'] is False
+        assert result.trace()['request_count'] == len(expected)
+        assert sorted(len(call['json']['questions']) for call in fake.calls) == sorted(expected)
+        assert set(result.values) == set(q)
+        for call in fake.calls:
+            batch = {name: q[name] for name in call['json']['questions']}
+            if provider == 'gemini':
+                assert call['endpoint'] == 'https://generativelanguage.googleapis.com/v1beta/decisions'
+                assert call['headers'] == {'x-goog-api-key': 'synthetic-memory-only'}
+                assert call['json'] == {'model': bare_model, 'input': state, 'questions': batch}
+            else:
+                assert call['endpoint'] == 'https://openrouter.ai/api/v1/decisions'
+                assert call['headers'] == {'Authorization': 'Bearer synthetic-memory-only'}
+                payload = {'model': bare_model, 'state': json.loads(state), 'questions': batch}
+                if zdr:
+                    payload['provider'] = {'zdr': True}
+                assert call['json'] == payload
+        trace = json.dumps(result.trace())
+        assert 'synthetic-memory-only' not in trace and 'original_messages' not in trace

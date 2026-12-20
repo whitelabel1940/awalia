@@ -1052,7 +1052,8 @@ class Bootstrapper:
                 changes.append({'collection': 'domains', 'target': domain.id, 'before': before, 'after': after})
             with store.connect() as db:
                 row = db.execute('INSERT INTO model_versions (character_id, base_version, diff_json, rationale, episode_refs_json, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-                                 (cid, model.version, self.client.sanitize_text(json.dumps({'changes': changes}, ensure_ascii=False)), 'Bootstrap v2 author augment', '[]', clock.iso()))
+                                 (cid, model.version, pack_trace(self.client.sanitize_text(json.dumps({'changes': changes}, ensure_ascii=False))),
+                                  'Bootstrap v2 author augment', '[]', clock.iso()))
                 db.execute('INSERT INTO bootstrap_augments (character_id, input_json, answers_json, readable_md, model_version_id, created_at) VALUES (?, ?, ?, ?, ?, ?)',
                            (cid, pack_trace(self.client.sanitize_text(raw_input or input_data.model_dump_json(by_alias=True))), self.client.sanitize_text(json.dumps(decoded, ensure_ascii=False)),
                             self.client.sanitize_text(readable_answers(input_data, self.questionnaire)), row.lastrowid, clock.iso()))

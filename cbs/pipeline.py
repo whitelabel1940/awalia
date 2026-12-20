@@ -19,7 +19,7 @@ from cbs.runtime import read_prompt, character_prefix
 from cbs.requests import RequestOperation, effective_character, prompt_context
 from cbs.days import ImportantDay
 from cbs import clock
-from cbs.memory import timed_memory, timed_turn
+from cbs.memory import attach_episode_excerpts, timed_memory, timed_turn
 from cbs.storage import EmbeddingModelMismatch
 from cbs.situation import SituationUpdate, public_situation
 from cbs.timing import Timeline, current as current_timeline, span
@@ -66,6 +66,7 @@ class PreJudge(JudgeField):
     emotional_weight: Literal["low", "medium", "high"] = "low"
     reveal_request: "RevealRequest | None" = None
     user_disclosure: Literal["yes", "no"] = "no"
+    need_verbatim: bool = False
 
 
 class RevealRequest(JudgeField):
@@ -215,7 +216,9 @@ def assemble_packet(character, judge: PreJudge, *, current_datetime=None, previo
             return {'ref': ref, **interest_prompt_view(memory, include_history=True, include_time=True)}
         if ref.startswith('plan:'):
             return _packet_plan(memory, current)
-        return timed_memory(memory, current)
+        item = timed_memory(memory, current)
+        item.pop('landmark', None)
+        return item
 
     memories = {memory["ref"]: packet_memory(memory) for memory in candidate_memories
                 if not memory.get('private') or memory.get('allow_mention') or memory.get('may_initiate') or memory['ref'] in private_allowed
@@ -394,6 +397,7 @@ class TurnPipeline:
         self._lock = Lock()
         self._opening_lock = Lock()
         self._opening_cancel = None
+        self._opening_inflight = None
         self._startup_pending = True
         self._post_future = None
         from cbs.candidates import EmbeddingWarmer
@@ -455,30 +459,58 @@ class TurnPipeline:
     @research_activity
     def proactive(self, session_id, mode="opening", *, after_turn_id=None):
         from cbs.autonomy import proactive
-        cancel = Event()
+        key = (session_id, mode, after_turn_id)
+        entry = None
         with self._opening_lock:
-            if self._opening_cancel is not None:
-                self._opening_cancel.set()
-            self._opening_cancel = cancel
-        with self._lock:
-            if after_turn_id is not None:
-                with self.store.connect() as db:
-                    latest = db.execute('SELECT MAX(t.id) FROM turns t JOIN sessions s ON s.id=t.session_id WHERE s.character_id=?',
-                                        (self.config.character.id,)).fetchone()[0] or 0
-                if latest != after_turn_id:
-                    cancel.set()
-                    return {'speak':False, 'reason':'会話が進んだため話しかけを取りやめ'}
-            if self._post_future:
-                try:
-                    self._post_future.result(timeout=self.config.pipeline.background_wait_seconds)
-                except FutureTimeout:
-                    raise LLMError('前の返答の記録がまだ保存中です。少し待って再送してください。') from None
+            inflight = self._opening_inflight
+            joined = (mode == 'opening' and inflight is not None and
+                      inflight['key'] == key and not inflight['cancel'].is_set())
+            if not joined:
+                if self._opening_cancel is not None:
+                    self._opening_cancel.set()
+                cancel = self._opening_cancel = Event()
+                if mode == 'opening':
+                    entry = {'key': key, 'cancel': cancel, 'done': Event(), 'result': None, 'error': None}
+                self._opening_inflight = entry
+        if joined:
+            inflight['done'].wait()
+            if inflight['error'] is not None:
+                raise inflight['error']
+            return inflight['result']
+
+        result = error = None
         try:
-            # Decision I/O never holds the foreground lock or waits for upkeep.
-            return proactive(self, session_id, mode, cancel=cancel)
+            with self._lock:
+                if after_turn_id is not None:
+                    with self.store.connect() as db:
+                        latest = db.execute('SELECT MAX(t.id) FROM turns t JOIN sessions s ON s.id=t.session_id WHERE s.character_id=?',
+                                            (self.config.character.id,)).fetchone()[0] or 0
+                    if latest != after_turn_id:
+                        cancel.set()
+                        result = {'speak':False, 'reason':'会話が進んだため話しかけを取りやめ'}
+                        return result
+                if self._post_future:
+                    try:
+                        self._post_future.result(timeout=self.config.pipeline.background_wait_seconds)
+                    except FutureTimeout:
+                        raise LLMError('前の返答の記録がまだ保存中です。少し待って再送してください。') from None
+            try:
+                # Decision I/O never holds the foreground lock or waits for upkeep.
+                result = proactive(self, session_id, mode, cancel=cancel)
+                return result
+            finally:
+                if not cancel.is_set() and self._post_future is None:
+                    self.release_startup()
+        except BaseException as exc:
+            error = exc
+            raise
         finally:
-            if not cancel.is_set() and self._post_future is None:
-                self.release_startup()
+            if entry is not None:
+                with self._opening_lock:
+                    entry['result'], entry['error'] = result, error
+                    entry['done'].set()
+                    if self._opening_inflight is entry:
+                        self._opening_inflight = None
 
     def cancel_opening(self):
         with self._opening_lock:
@@ -765,6 +797,9 @@ class TurnPipeline:
                                      life_events=self.store.life_events(self.config.character.id),
                                      aspects=self.store.list_aspects(self.config.character.id),
                                      packet_config=self.config.packet)
+            if proactive_decision is None and not degraded and judge.need_verbatim and packet.get('memory_episodes'):
+                attach_episode_excerpts(self.store, self.config.character.id, packet['memory_episodes'],
+                                        recent=recent, judge=judge, candidate_memories=candidate_memories)
             from cbs.look import look_meta, author_look
             from cbs.note import latest_diary
             if photos:

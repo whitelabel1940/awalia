@@ -332,13 +332,15 @@ def _timeline_entries(db, cid, include_monologues, *, since=None, until=None):
             source, id_prefix = 'activity', 'activity'
             note = json.loads(row['note_text']) if row['note_text'] else {}
             summary = note.get('summary') or row['summary']
-            if text is None:
-                text = note.get('impression') or summary
             if kind in _TIMELINE_CARD_KINDS:
                 sources = json.loads(row['sources_json'])
                 title = reading_title(s for s in sources if not s.get('internal')) if kind == 'read_book' else None
                 card = {'title': title or note.get('title') or row['topic'], 'summary': summary,
                         'sources': _source_titles(sources), 'in_world': kind == 'world_activity'}
+            elif text is None:
+                # Cardless activities (daily_life / self_reflection / reflect) store the
+                # partner's own first-person summary; avoid falling back to third-person note impressions.
+                text = row['summary'] or note.get('summary') or note.get('impression')
         else:
             prefix, separator, _ = row['trigger_ref'].partition(':')
             source = {'memory_job': 'conversation', 'gap': 'gap'}.get(prefix, 'monologue') if separator else 'monologue'

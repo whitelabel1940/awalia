@@ -104,9 +104,9 @@ def test_installer_uses_resumable_pull_and_terminates_child(tmp_path, monkeypatc
         cancelled.set()
     with pytest.raises(InterruptedError):
         SpeechInstaller(tmp_path).acquire('auto', cancelled, progress)
-    assert commands[0][1:] == ['pull','irodori-tts:q8_0']
+    assert commands[0][1:] == ['pull','irodori-tts-v5:q8_0']
     assert process.code == 0 and events == [('model',40,100)]
-    monkeypatch.setattr(module, 'catalog', lambda *a: {'fetched':False})
+    monkeypatch.setattr(module, 'speech_models', lambda *a: [])
     with pytest.raises(TTSError):
         installed_model('fake', 'q8_0')
 

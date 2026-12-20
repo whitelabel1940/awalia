@@ -10,19 +10,29 @@ export async function requestSettings(parent, name, {extra,afterSave}={}) {
     for(const [key,title] of Object.entries({first_person:'一人称',second_person:'あなたの呼び方',user_name:'あなたの名前（任意）',register:'口調',length:'返事の長さ'})) {
       const input=field(box,title,draft[key],v=>draft[key]=v);input.id=`request-${key}`;input.maxLength=state.limits.max_field_chars;
     }
-    const area=field(box,`${name}へのお願い`,state.lines.map(l=>l.text).join('\n'),()=>{},'textarea');area.id='request-lines';area.rows=5;
+    const area=field(box,`${name}へのお願い`,state.lines.filter(l=>(l.kind||'prefer')!=='avoid').map(l=>l.text).join('\n'),()=>{},'textarea');area.id='request-lines';area.rows=5;
     const help=node('span','これからも続けてほしい話し方や関わり方を、1行に1件ずつ書いてください。','small muted');help.id='request-lines-help';
     area.before(help);area.setAttribute('aria-describedby',help.id);
-    area.placeholder='これからも続けてほしいことを1行に1件\n例：絵文字を使わない\n相談には先に結論から答える';
-    box.append(node('p',`最大${state.limits.max_lines}件・1行${state.limits.max_line_chars}文字まで。`,'small muted'));
+    area.placeholder='これからも続けてほしいことを1行に1件\n例：相談には先に結論から答える';
+    const avoidArea=field(box,'やめてほしいこと（NG）',state.lines.filter(l=>l.kind==='avoid').map(l=>l.text).join('\n'),()=>{},'textarea');
+    avoidArea.id='request-avoid-lines';avoidArea.rows=4;
+    const avoidHelp=node('span','避けてほしい話し方や話題を、1行に1件ずつ書いてください。理由があれば括弧で短く添えられます。','small muted');
+    avoidHelp.id='request-avoid-lines-help';avoidArea.before(avoidHelp);avoidArea.setAttribute('aria-describedby',avoidHelp.id);
+    avoidArea.placeholder='絶対に避けてほしいことを1行に1件\n例：ホラーの話はしないで（本当に苦手なので）\n説教っぽい言い方はやめて';
+    box.append(node('p',`お願いとやめてほしいこと合わせて最大${state.limits.max_lines}件・1行${state.limits.max_line_chars}文字まで。`,'small muted'));
     const info=state.updated_at?`${new Date(state.updated_at).toLocaleString('ja-JP')} · ${state.source==='conversation'?'会話で':state.source==='import'?'取り込み':state.source==='undo'?'一つ前に戻しました':'設定で'}`:'パートナーを迎えた時の話し方です。';
     box.append(node('p',info,'small muted'));
     extra?.(box);
     const buttons=node('div',undefined,'row');box.append(buttons,status);
     box.save=async()=>{
-      const texts=area.value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean),used=new Set();
+      const used=new Set();
       // Preserve unchanged row IDs across edits/reordering; changed lines receive new IDs.
-      const lines=texts.map(text=>{const old=state.lines.find(l=>l.text===text&&!used.has(l.id));if(old)used.add(old.id);return {id:old?.id??null,text};});
+      const lines=[[area,'prefer'],[avoidArea,'avoid']].flatMap(([input,kind])=>
+        input.value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean).map(text=>{
+          const old=state.lines.find(l=>l.text===text&&(l.kind||'prefer')===kind&&!used.has(l.id));
+          if(old)used.add(old.id);
+          return {id:old?.id??null,text,kind};
+        }));
       state=await api('/api/partner/requests',{version:state.version,fields:draft,lines},'PUT');
       await afterSave?.();status.textContent='話し方とお願いを保存しました。';render();box.onSaved?.();
     };

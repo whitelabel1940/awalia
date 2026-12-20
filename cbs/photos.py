@@ -15,6 +15,7 @@ from cbs import clock
 from cbs.llm import LLMError, RoutingLLMClient
 from cbs.config import key_env, key_set
 from cbs.runtime import read_prompt
+from cbs.storage import dump_trace
 from cbs.timing import span
 
 SCHEMA = """
@@ -277,7 +278,7 @@ def delete_photo(pipeline, photo_id):
         db.execute('DELETE FROM memory_episodes WHERE id IN (SELECT id FROM affected_memories)')
         db.execute("UPDATE memory_jobs SET status='pending',trace_json='{}' WHERE id IN (SELECT id FROM affected_jobs)")
         db.execute('CREATE TEMP TABLE affected_episodes AS SELECT id FROM episodes WHERE source_turn IN (SELECT id FROM affected_turns)')
-        episode_ids = {r[0] for r in db.execute('SELECT id FROM affected_episodes')}
+        episode_ids = {v for r in db.execute('SELECT id FROM affected_episodes') for v in (r[0], f'episode:{r[0]}')}
         removed_targets = set()
         for row in db.execute('SELECT id,diff_json,episode_refs_json FROM model_versions WHERE character_id=? ORDER BY id', (cid,)).fetchall():
             diff = json.loads(row['diff_json'])
@@ -289,7 +290,7 @@ def delete_photo(pipeline, photo_id):
                 # Later full snapshots of the same field inherit the forgotten evidence.
                 # Keep independent fields and IDs referenced by bootstrap records.
                 db.execute("UPDATE model_versions SET diff_json=?,rationale='',episode_refs_json='[]' WHERE id=?",
-                           (json.dumps({**diff, 'changes': kept}, ensure_ascii=False), row['id']))
+                           (dump_trace({**diff, 'changes': kept}), row['id']))
                 db.execute("DELETE FROM note_entries WHERE character_id=? AND source_id=? AND kind LIKE 'forming:%'", (cid, row['id']))
         db.execute('UPDATE ledger_events SET parent_event=NULL WHERE parent_event IN (SELECT id FROM ledger_events WHERE source_turn IN (SELECT id FROM affected_turns))')
         db.execute("DELETE FROM note_entries WHERE character_id=? AND kind='past' AND source_id IN (SELECT id FROM reveal_events WHERE source_turn IN (SELECT id FROM affected_turns))", (cid,))

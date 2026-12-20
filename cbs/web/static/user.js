@@ -5,6 +5,7 @@ import {noteAspects} from './note-aspects.js';
 import {focusNoteTarget,partnerNote} from './partner-note.js';
 import {dayNotice} from './days.js';
 import {startShareNotice} from './share.js';
+import {checkEngineUpdateNotice} from './engines.js';
 import {microphone} from './stt.js';
 import {showCostNotice, checkCostNotice} from './costs.js';
 import {showFailures, refreshFailures} from './failures.js';
@@ -17,11 +18,13 @@ import {configureVoice, stopVoice, voiceButton, autoplayTurn, voiceAutoplayToggl
 import {knowingScreen, checkMentionNotice} from './knowing.js';
 import {diaryScreen} from './diary.js';
 import {partnerHeader} from './note-header.js';
-import {startResident, notifyResident, markResidentReady} from './resident.js';
+import {startResident, notifyResident, markResidentReady, isRemoteClient} from './resident.js';
+import {remoteApproval,remoteClientSettings} from './remote.js';
 let band;
 let display={...displayDefaults}, bubbleCancels=[];
 let partner, look, session, history=[], busy=false, ready=false, viewVersion=0, lastDay, waiting, openingWait, sendSequence=0, notifyForming=true, pendingResidentTurn=new URLSearchParams(location.search).get('resident_turn'),pendingResidentFocus=false,navigating=false;
 let syncInFlight, lastSync=-Infinity, activeSends=0, bandRequest=0, preloadedLook=false;
+let remoteAuthVersion=0, remoteCheck;
 const attachments=photoComposer({composer:$('composer'),input:$('message'),button:$('photo-add'),picker:$('photo-files'),previews:$('photo-previews'),status:$('photo-status'),onError:report,onAdjusting:updateSendButton,active:()=>ready&&(location.hash||'#talk')==='#talk'});
 const mic=microphone({button:$('mic'),status:$('mic-status'),input:$('message'),composer:$('composer'),stopVoice,onError:report,active:()=>ready&&!busy&&(location.hash||'#talk')==='#talk',onLock:updateSendButton,openTalk:async()=>{if(!ready)return false;if(location.hash!=='#talk'){window.history.replaceState(null,'','#talk');await view();}return true;}});
 function clock(time){return new Date(time).toLocaleTimeString('ja-JP',{hour:'2-digit',minute:'2-digit'});}
@@ -42,7 +45,7 @@ function formingNotice(article,target) {
   }
   link.href=target||'#note/forming';
 }
-function message(text,time,{user=false,expression='neutral',proactive=false,thinking=false,animate=false,turnId,autoplay=false,pending=false,selfForming=false,selfFormingTarget,requestNotices=[],dayNotices=[],live=false}={}) {
+function message(text,time,{user=false,expression='neutral',proactive=false,thinking=false,animate=false,turnId,autoplay=false,pending=false,selfForming=false,selfFormingTarget,requestNotices=[],dayNotices=[],live=false,greeting=false}={}) {
   const article=node('article',undefined,`${user?'mine':'msg'}${thinking?' thinking':''}${animate?' arrive':''}`), body=node('div'), who=node('div',undefined,'who');
   who.append(node('b',user?'あなた':partner.name,'sr-only'));
   const meta=node('div',undefined,'message-meta');
@@ -53,20 +56,41 @@ function message(text,time,{user=false,expression='neutral',proactive=false,thin
   else if(!user){const cancel=replyBubbles(content,text,display,{animate:live,onAppend:previousHeight=>{if(previousHeight-window.innerHeight-window.scrollY<180)scrollEnd();}});if(live)bubbleCancels.push(cancel);}
   if(turnId)article.dataset.turnId=turnId;
   if(!user&&!thinking)band?.expression(expression);
-  $('messages').append(article);if(!user&&!thinking)voiceButton(meta,turnId,{autoplay:autoplay&&!mic.active,pending,proactive});if(selfForming)formingNotice(article,selfFormingTarget);requestNotice(article,requestNotices);dayNotice(article,dayNotices);return {article,content};
+  $('messages').append(article);
+  // The first greeting uses the autoplay choice made in onboarding for new replies.
+  if(!user&&!thinking)voiceButton(meta,turnId,{autoplay:autoplay&&!mic.active,pending,proactive:proactive&&!greeting});
+  if(selfForming)formingNotice(article,selfFormingTarget);requestNotice(article,requestNotices);dayNotice(article,dayNotices);return {article,content};
+}
+function openingGreeting(){
+  for(const key of ['awalia.opening_greeted','awalia.opening_pending']){
+    try{
+      const saved=JSON.parse(window.sessionStorage?.getItem(key));
+      if(saved?.partner===partner?.id&&Number.isFinite(saved.at)&&Date.now()-saved.at<5*60*1000)return {...saved,key};
+    }catch{}
+  }
+}
+function takeOpeningGreeting(turn,saved,first){
+  if(turn.kind!=='proactive'||!saved)return false;
+  if(saved.turn_id!==turn.id&&!(saved.turn_id==null&&first&&saved.session_id===turn.session_id))return false;
+  try{window.sessionStorage.removeItem(saved.key);return true;}catch{return false;}
 }
 function renderHistory() {
   for(const cancel of bubbleCancels)cancel();bubbleCancels=[];
   $('screen').replaceChildren(node('div',undefined,'messages'));$('screen').firstChild.id='messages';lastDay=null;
   $('content').querySelector('.chat-band')?.remove();band=null;
   $('messages').setAttribute('role','log');$('messages').setAttribute('aria-live','polite');$('messages').setAttribute('aria-relevant','additions');
-  for(const turn of history){
-    if(turn.user_text||turn.photos?.length){separator(turn.created_at);const shown=message(turn.user_text,turn.created_at,{user:true});if(turn.status==='completed')readReceipt(shown);photoHistory(shown.content.parentNode,turn.photos,async id=>{turn.photos=turn.photos.filter(p=>p.id!==id);});}
-    if(turn.assistant_text&&turn.status==='completed'){separator(turn.assistant_at||turn.created_at);message(turn.assistant_text,turn.assistant_at||turn.created_at,{expression:turn.expression||'neutral',proactive:turn.kind==='proactive',turnId:turn.id,selfForming:turn.self_forming,selfFormingTarget:turn.self_forming_target,requestNotices:turn.request_notices,dayNotices:turn.day_notices});}
+  const greeting=openingGreeting(),completed=history.filter(t=>t.status==='completed');
+  for(const turn of completed){
+    if(turn.user_text||turn.photos?.length){separator(turn.created_at);const shown=message(turn.user_text,turn.created_at,{user:true});readReceipt(shown);photoHistory(shown.content.parentNode,turn.photos,async id=>{turn.photos=turn.photos.filter(p=>p.id!==id);});}
+    if(turn.assistant_text){
+      const firstGreeting=takeOpeningGreeting(turn,greeting,turn===completed[0]);
+      separator(turn.assistant_at||turn.created_at);
+      message(turn.assistant_text,turn.assistant_at||turn.created_at,{expression:turn.expression||'neutral',proactive:turn.kind==='proactive',turnId:turn.id,selfForming:turn.self_forming,selfFormingTarget:turn.self_forming_target,requestNotices:turn.request_notices,dayNotices:turn.day_notices,animate:firstGreeting,live:firstGreeting,autoplay:firstGreeting,greeting:firstGreeting});
+    }
   }
-  band=chatBand($('content'),partner.name,look.expressions,latestExpression()||'neutral',voiceAutoplayToggle());newsEntries('talk');
-  if(!history.length){separator(new Date().toISOString());}
-  if(!history.some(t=>t.user_text))$('screen').append(node('p','今日のことでも、ふと思ったことでも。ひとことから話してみてください。','hint'));
+  band=chatBand($('content'),partner.name,look.expressions,latestExpression()||'neutral',voiceAutoplayToggle());if(!isRemoteClient())newsEntries('talk');
+  if(!completed.length){separator(new Date().toISOString());}
+  if(!completed.some(t=>t.user_text))$('screen').append(node('p','今日のことでも、ふと思ったことでも。ひとことから話してみてください。','hint'));
 }
 const isTouch=()=>Boolean(window.matchMedia?.('(pointer: coarse)').matches);
 const onTalk=()=>(location.hash||'#talk')==='#talk';
@@ -83,6 +107,7 @@ function scrollEnd(){
 }
 window.visualViewport?.addEventListener('resize',()=>{if((location.hash||'#talk')==='#talk'&&document.documentElement.scrollHeight-window.innerHeight-window.scrollY<220)scrollEnd();});
 function refreshShareInvite(){
+  if(isRemoteClient())return;
   const version=viewVersion,cid=partner?.id;
   void startShareNotice($('composer'),{active:()=>version===viewVersion&&cid===partner?.id&&(location.hash||'#talk')==='#talk'});
 }
@@ -146,13 +171,13 @@ function preloadLook(){
     const img=new Image();img.decoding='async';img.fetchPriority='low';img.src=lookAsset(slot,partner.id);
   }
 }
-function readReceipt(shown){
+function readReceipt(shown,{animate=false}={}){
   if(!shown||shown.article.querySelector('.read-receipt'))return;
-  shown.article.querySelector('.message-meta').append(node('small','既読','read-receipt'));
+  shown.article.querySelector('.message-meta').append(node('small','既読',animate?'read-receipt arrive':'read-receipt'));
 }
 function paintWaiting(own,state){
   const follow=document.documentElement.scrollHeight-window.innerHeight-window.scrollY<180;
-  if(own.shownUser){own.shownUser.article.hidden=!state.user;if(state.read)readReceipt(own.shownUser);}
+  if(own.shownUser){own.shownUser.article.hidden=!state.user;if(state.read)readReceipt(own.shownUser,{animate:true});}
   if(state.typing&&!state.done&&$('messages')){
     if(!own.pending?.article.isConnected)own.pending=message('',new Date().toISOString(),{thinking:true,expression:'thinking'});
   }else own.pending?.article.remove();
@@ -162,45 +187,60 @@ function beginWaiting(own,cfg=display){own.presentation=waitingPresentation(cfg,
 async function opening(background=false) {
   if(busy||sendSequence>0)return;
   const own={text:`${partner.name}が考えています…`,sequence:sendSequence};openingWait=own;
+  let refreshGreeting=false;
   beginWaiting(own,{...display,delay_user:false});
   try {
     const result=await api('/api/proactive/opening',{session_id:session.id,after_turn_id:Math.max(0,...history.map(t=>t.id)),...(background?{background:true}:{})});
     own.presentation.finish();
     if(openingWait!==own||own.sequence!==sendSequence)return;
-    if(result.speak)await proactiveReply(result,{notify:background});
+    const greeting=openingGreeting();
+    if(result.speak){
+      const firstGreeting=onTalk()&&takeOpeningGreeting({kind:'proactive',id:result.turn_id,session_id:session.id},greeting,!history.length);
+      await proactiveReply(result,{notify:background,greeting:firstGreeting});
+    }else{
+      // A greeting may have committed between reading history and requesting our opening.
+      refreshGreeting=!history.length&&!!greeting&&(greeting.turn_id!=null||greeting.session_id===session.id);
+    }
     return result;
-  }catch(e){own.presentation.finish();if(openingWait===own)report(e);}finally{void refreshFailures();if(openingWait===own)openingWait=null;scrollEnd();}
+  }catch(e){own.presentation.finish();if(openingWait===own)report(e);}finally{
+    void refreshFailures();if(openingWait===own)openingWait=null;
+    if(refreshGreeting)void syncTalk({force:true});
+    scrollEnd();
+  }
 }
-async function proactiveReply(result,{notify=true}={}){
-  const turn={...result,id:result.turn_id,created_at:result.assistant_at,kind:'proactive',status:'completed',user_text:''};
+async function proactiveReply(result,{notify=true,greeting=false}={}){
+  const turn={...result,id:result.turn_id,session_id:session.id,created_at:result.assistant_at,kind:'proactive',status:'completed',user_text:''};
   if(history.some(t=>t.id===turn.id))return;
   history.push(turn);
-  if($('messages')){separator(result.assistant_at);message(result.assistant_text,result.assistant_at,{expression:result.expression,proactive:true,animate:true,turnId:result.turn_id,autoplay:true,live:true});scrollEnd();}
+  if($('messages')){separator(result.assistant_at);message(result.assistant_text,result.assistant_at,{expression:result.expression,proactive:true,animate:true,turnId:result.turn_id,autoplay:true,live:true,greeting});scrollEnd();}
   void refreshTalkBand().catch(()=>{});
   if(notify)await notifyResident(partner,result,session.id);
 }
 function waitForRecoveryWake(includeNetwork=false){
   return new Promise(resolve=>{
-    function wake(){
-      if(document.visibilityState==='hidden')return;
+    function wake(event){
+      if(document.visibilityState==='hidden'&&event.type!=='awalia-remote-auth-required')return;
       document.removeEventListener('visibilitychange',wake);
       window.removeEventListener('online',wake);
       window.removeEventListener('focus',wake);
+      window.removeEventListener('awalia-remote-auth-required',wake);
       resolve();
     }
     document.addEventListener('visibilitychange',wake);
+    window.addEventListener('awalia-remote-auth-required',wake);
     if(includeNetwork){window.addEventListener('online',wake);window.addEventListener('focus',wake);}
   });
 }
 const recoveryWindow=90000;
-async function recoverSend(requestSession,requestId){
+async function recoverSend(requestSession,requestId,authVersion){
   const path=`/api/sessions/${encodeURIComponent(requestSession)}/requests/${encodeURIComponent(requestId)}`;
   let deadline=performance.now()+recoveryWindow,completed=false;
-  while(true){
+  while(authVersion===remoteAuthVersion){
     if(document.visibilityState==='hidden'){
       await waitForRecoveryWake();
       deadline=performance.now()+recoveryWindow;
     }
+    if(authVersion!==remoteAuthVersion)return;
     try{
       const signal=AbortSignal.timeout(Math.max(1,Math.min(5000,Math.ceil(deadline-performance.now()))));
       if(!completed){
@@ -210,6 +250,7 @@ async function recoverSend(requestSession,requestId){
       }
       if(completed&&document.visibilityState!=='hidden')return {status:'completed',...await loadConversation(signal)};
     }catch{/* The phone may still be reconnecting to the host. */}
+    if(authVersion!==remoteAuthVersion)return;
     const remaining=deadline-performance.now();
     if(remaining>0)await new Promise(resolve=>setTimeout(resolve,Math.min(1500,remaining)));
     if(performance.now()>=deadline){
@@ -220,24 +261,26 @@ async function recoverSend(requestSession,requestId){
   }
 }
 async function send(e) {
-  e.preventDefault();if(busy||mic.active||attachments.adjusting||!session)return;const text=$('message').value.trim();if(!text&&!attachments.count)return;
+  e.preventDefault();if(!ready||busy||mic.active||attachments.adjusting||!session)return;const text=$('message').value.trim();if(!text&&!attachments.count)return;
   openingWait?.presentation.finish();openingWait=null;
-  stopVoice();$('error').hidden=true;const at=new Date().toISOString();separator(at);const shownUser=message(text,at,{user:true});$('screen').querySelector('.hint')?.remove();$('message').value='';resizeMessage();if(isTouch())$('message').blur();
+  stopVoice();$('error').hidden=true;const at=new Date().toISOString();separator(at);const shownUser=message(text,at,{user:true,animate:true});$('screen').querySelector('.hint')?.remove();$('message').value='';resizeMessage();if(isTouch())$('message').blur();
   // Text and photos leave the input together and appear in your bubble together; a failure puts both back.
   const taken=attachments.take(),sending=sendingPhotos(shownUser.content.parentNode,taken);setBusy(true);
   const requestStarted=performance.now(), requestSession=session.id, requestPartner=partner.id, requestSequence=++sendSequence;
+  const authVersion=remoteAuthVersion;
   const requestId=Array.from(crypto.getRandomValues(new Uint8Array(16)),byte=>byte.toString(16).padStart(2,'0')).join('');
   activeSends++;
   const ownWaiting={userText:text,userAt:at,shownUser};waiting=ownWaiting;beginWaiting(ownWaiting);scrollEnd();
   let reply=false,submitted=false,serverError=false,reader;
   try{
     const photos=await attachments.payload(taken);
+    if(authVersion!==remoteAuthVersion)return;
     submitted=true;
     const response=await fetch(scoped(`/api/sessions/${requestSession}/messages/stream`),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({content:text,request_id:requestId,...(photos.length?{photos}:{})})});
     if(!response.ok){serverError=true;throw apiError(await response.json().catch(()=>({})));}
     reader=response.body.getReader();const decoder=new TextDecoder();let buffer='';
     function event(frame){
-      if(session?.id!==requestSession||partner.id!==requestPartner)return;
+      if(authVersion!==remoteAuthVersion||session?.id!==requestSession||partner.id!==requestPartner)return;
       const follow=document.documentElement.scrollHeight-window.innerHeight-window.scrollY<180;
       const lines=frame.split('\n'),type=lines.find(line=>line.startsWith('event:'))?.slice(6).trim();
       if(type==='error')serverError=true;
@@ -245,7 +288,7 @@ async function send(e) {
       // Only a checked reply event may supply visible assistant text.
       if(type==='error')throw apiError(data);
       if(type==='llm_failures')showFailures(data.notices);
-      if(type==='reply'){reply=true;ownWaiting.replied=true;ownWaiting.presentation.finish(true);const turn={...data,id:data.turn_id,user_text:text,created_at:at,status:'completed',kind:'conversation'};history.push(turn);sending?.remove();attachments.release(taken);photoHistory(ownWaiting.shownUser.content.parentNode,data.photos,async id=>{turn.photos=turn.photos.filter(p=>p.id!==id);});if($('messages')){separator(data.assistant_at);message(data.assistant_text,data.assistant_at,{expression:data.expression,turnId:data.turn_id,autoplay:true,live:true,pending:data.expression_pending});}}
+      if(type==='reply'){reply=true;ownWaiting.replied=true;ownWaiting.presentation.finish(true);const turn={...data,id:data.turn_id,user_text:text,created_at:at,status:'completed',kind:'conversation'};history.push(turn);sending?.remove();attachments.release(taken);photoHistory(ownWaiting.shownUser.content.parentNode,data.photos,async id=>{turn.photos=turn.photos.filter(p=>p.id!==id);});if($('messages')){separator(data.assistant_at);message(data.assistant_text,data.assistant_at,{expression:data.expression,animate:true,turnId:data.turn_id,autoplay:true,live:true,pending:data.expression_pending});}}
       if(type==='reply'){const shown=performance.now()-requestStarted;setBusy(false);if(waiting===ownWaiting)waiting=null;window.cbsLatency??=new Map();window.cbsLatency.set(data.turn_id,{reply_shown_ms:shown,input_enabled_ms:performance.now()-requestStarted});try{window.sessionStorage.setItem(`cbs.latency.${data.turn_id}`,JSON.stringify(window.cbsLatency.get(data.turn_id)));}catch{/* Optional telemetry must not interrupt the reply stream. */}if(!$('composer').hidden&&!isTouch())$('message').focus();}
       if(type==='expression'){
         const turn=history.find(t=>t.id===data.turn_id),wasPending=turn?.expression_pending;if(turn){turn.expression=data.expression;turn.expression_pending=false;}
@@ -266,15 +309,17 @@ async function send(e) {
         const turn=history.find(t=>t.id===data.turn_id);if(turn){turn.self_forming=true;turn.self_forming_target=data.target;}
         formingNotice([...document.querySelectorAll('[data-turn-id]')].find(e=>e.dataset.turnId===String(data.turn_id)),data.target);
       }
-      if(type==='cost_notice')showCostNotice($('messages')||$('screen'),data);
+      if(type==='cost_notice'&&!isRemoteClient())showCostNotice($('messages')||$('screen'),data);
       if(follow)scrollEnd();
     }
     while(true){const {value,done}=await reader.read();buffer+=decoder.decode(value||new Uint8Array(),{stream:!done}).replaceAll('\r\n','\n');let split;while((split=buffer.indexOf('\n\n'))!==-1){const frame=buffer.slice(0,split);buffer=buffer.slice(split+2);if(frame.startsWith('event:'))event(frame);}if(done)break;}
     if(!reply)throw new Error('接続が途切れました。会話を読み直してください。');
   }catch(error){
     void reader?.cancel().catch(()=>{});
+    if(authVersion!==remoteAuthVersion)return;
     if(!reply&&submitted&&!serverError){
-      const recovered=await recoverSend(requestSession,requestId);
+      const recovered=await recoverSend(requestSession,requestId,authVersion);
+      if(authVersion!==remoteAuthVersion)return;
       if(recovered.status==='completed'){
         reply=ownWaiting.replied=true;
         ownWaiting.presentation.finish(true);
@@ -288,17 +333,27 @@ async function send(e) {
     }
     ownWaiting.presentation.finish(reply);
     if(requestSequence===sendSequence)report(error);
-    if(!reply){$('message').value=text;resizeMessage();sending?.remove();attachments.restore(taken);}
+    if(!reply){ownWaiting.shownUser?.article.remove();$('message').value=text;resizeMessage();sending?.remove();attachments.restore(taken);}
   }
   finally{
-    void refreshFailures();
-    if(reply)refreshShareInvite();
-    if(waiting===ownWaiting){waiting=null;setBusy(false);}
-    if(!reply){try{({history,session}=await loadConversation());if(onTalk()){refreshShareInvite();renderHistory();}}catch(error){report(error);}}
-    activeSends--;
-    void refreshTalkBand().catch(()=>{});
-    scrollEnd();
-    if(!$('composer').hidden&&!isTouch())$('message').focus();
+    if(authVersion!==remoteAuthVersion){if(!reply)attachments.release(taken);}
+    else{
+      void refreshFailures();
+      if(reply)refreshShareInvite();
+      if(waiting===ownWaiting){waiting=null;setBusy(false);}
+      if(!reply){
+        try{
+          const latest=await loadConversation();
+          if(authVersion===remoteAuthVersion){({history,session}=latest);if(onTalk()){refreshShareInvite();renderHistory();}}
+        }catch(error){report(error);}
+      }
+      if(authVersion===remoteAuthVersion){
+        activeSends--;
+        void refreshTalkBand().catch(()=>{});
+        scrollEnd();
+        if(!$('composer').hidden&&!isTouch())$('message').focus();
+      }
+    }
   }
 }
 const NOTE_TIME_SUFFIX='の時間';
@@ -314,7 +369,7 @@ async function noteScreen(parent,version) {
   if(version!==viewVersion)return;
   look=noteLook;setLookVersion(partner.id,look.version);
   const tabs=node('div',undefined,'row note-tabs');tabs.setAttribute('role','tablist');tabs.setAttribute('aria-label','ノートの種類');const content=node('div',undefined,'set');content.id='notebook-panel';content.setAttribute('role','tabpanel');parent.append(tabs,content);
-  const buttons=[],factView={public:5,private:5,privateOpen:false};
+  const buttons=[],factView={public:5,private:5,privateOpen:false},readOnly=isRemoteClient();
   let active,timelinePage;
   async function show(which){
     active=which;
@@ -333,9 +388,9 @@ async function noteScreen(parent,version) {
       timelinePage=null;
       if(version===viewVersion&&active===which)await show(which);
     };
-    if(which===1)haruNote(page,note,noteLook,refresh);
-    else if(which===2)await diaryScreen(page,note,refresh);
-    else await knowingScreen(page,note.knowing||{understandings:[],facts:[],stopped:false},note.name,refresh,{factView});
+    if(which===1)haruNote(page,note,noteLook,refresh,{readOnly});
+    else if(which===2)await diaryScreen(page,note,refresh,{readOnly});
+    else await knowingScreen(page,note.knowing||{understandings:[],facts:[],stopped:false},note.name,refresh,{factView,readOnly});
   }
   function activate(which){
     if(location.hash!==noteHashes[which])window.history.pushState(null,'',noteHashes[which]);
@@ -355,8 +410,8 @@ async function noteScreen(parent,version) {
   }
   await show(noteTabIndex(location.hash));
 }
-function haruNote(parent,note,look,refresh) {
-  partnerHeader(parent,note,look);
+function haruNote(parent,note,look,refresh,{readOnly}) {
+  partnerHeader(parent,note,look,{readOnly});
   parent.append(node('p','会話のなかで、ふと教えてくれたこと。自然な人となりを、少しずつ書き留めています。','muted'));
   const {books=[],interests=[],past=[]}=note;
   const empty=!note.life_details?.length&&!note.self_traits?.length&&!note.self_forming?.length&&!books.length&&!note.now_summary&&!interests.length&&!past.length&&!note.aspects?.beliefs?.length&&!note.aspects?.communication?.length;
@@ -364,8 +419,8 @@ function haruNote(parent,note,look,refresh) {
   if(empty)parent.append(node('p',`まだ、白いページです。話していくうちに、${note.name||'あなたのパートナー'}のことが少しずつここに残っていきます。`,'note-closing'));
   if(empty&&!note.aspects&&!showEmpty)return;
   const list=node('div',undefined,'note-list');parent.append(list);
-  lifeDetails(list,note.life_details,refresh);
-  if(note.aspects)noteAspects(list,note.aspects,refresh);
+  lifeDetails(list,note.life_details,refresh,{readOnly});
+  if(note.aspects)noteAspects(list,note.aspects,refresh,{readOnly});
   if(empty){partnerNote(list,note,{showEmpty});return;}
   if(note.now_summary){const c=node('section',undefined,'card');c.append(node('h3','今の様子'),node('p',note.now_summary));list.append(c);}
   if(books.length){const c=node('section',undefined,'card');c.append(node('h3','読んでいる本'));for(const b of books)c.append(node('p',`${b.title} / ${b.author}`),node('p',`${b.read_count} / ${b.chunk_count} 区切り${b.finished_at?'・読了':''}`,'small muted'));list.append(c);}
@@ -380,21 +435,29 @@ async function view() {
   const targetHash=location.hash,previousHash=settingsHash();
   try{if(previousHash&&previousHash!==targetHash){window.history.replaceState(null,'',previousHash);if(!await leaveSettings())return;window.history.replaceState(null,'',targetHash);}}finally{navigating=false;}
   clearSettingsNavigation();
-  if(!ready)return;for(const cancel of bubbleCancels)cancel();bubbleCancels=[];mic.cancel();stopVoice();const version=++viewVersion;let tab=(location.hash.slice(1)||'talk').split('/')[0];if(!['talk','note','settings','news'].includes(tab))tab='talk';shell(tab,partner.name);newsEntries(tab);void refreshNews();
+  if(!ready)return;for(const cancel of bubbleCancels)cancel();bubbleCancels=[];mic.cancel();stopVoice();
+  const version=++viewVersion,remote=isRemoteClient();let tab=(location.hash.slice(1)||'talk').split('/')[0];
+  if(remote&&tab==='news'){window.history.replaceState(null,'','#talk');tab='talk';}
+  if(!['talk','note','settings','news'].includes(tab))tab='talk';
+  shell(tab,partner.name);if(!remote){newsEntries(tab);void refreshNews();}
   $('content').querySelector('.chat-band')?.remove();band=null;const heading=$('heading').closest('header');if(heading)heading.hidden=tab==='talk';
   const noteTab=noteTabIndex(location.hash);
-  $('heading').textContent=tab==='talk'?`${partner.name}と話す`:tab==='note'?noteTitles(partner.name)[noteTab]:tab==='news'?'お知らせ':'設定';$('subtitle').textContent=tab==='talk'?'日々のことを、気兼ねなく。':tab==='note'?noteSubtitles(partner.name)[noteTab]:'';
+  $('heading').textContent=tab==='talk'?`${partner.name}と話す`:tab==='note'?noteTitles(partner.name)[noteTab]:tab==='news'?'お知らせ':remote?'この端末の設定':'設定';$('subtitle').textContent=tab==='talk'?'日々のことを、気兼ねなく。':tab==='note'?noteSubtitles(partner.name)[noteTab]:'';
   $('composer').hidden=tab!=='talk';$('content').classList.toggle('chat-col',tab==='talk');
+  if(tab!=='talk'||remote)$('composer').querySelector('.engine-update-banner')?.remove();
   // In a long chat the page top is far away; keep failure text beside the input instead.
   if(tab==='talk')$('composer').prepend($('llm-failures'),$('error'));else $('screen').before($('llm-failures'),$('error'));$('screen').replaceChildren();$('error').hidden=true;if($('llm-failures'))$('llm-failures').hidden=true;void refreshFailures();
   if(tab==='talk'){
-    const cfg=await api('/api/settings');if(version!==viewVersion)return;
+    const cfg=await api(remote?'/api/remote/client-config':'/api/settings');if(version!==viewVersion)return;
     display={...displayDefaults,...cfg.display};configureVoice(cfg.tts);attachments.configure(cfg.photos);mic.configure(cfg.stt_status);notifyForming=cfg.early?.notify??true;
     preloadLook();refreshShareInvite();renderHistory();
     void refreshTalkBand().catch(()=>{});
-    void checkCostNotice($('messages'),cfg);void checkMentionNotice(partner?.name);
+    if(!remote){
+      void checkEngineUpdateNotice($('composer'),{active:()=>version===viewVersion&&onTalk()});
+      void checkCostNotice($('messages'),cfg);void checkMentionNotice(partner?.name);
+    }
     if(busy&&waiting&&!waiting.replied){
-      if(waiting.shownUser){separator(waiting.userAt);waiting.shownUser=message(waiting.userText,waiting.userAt,{user:true});$('screen').querySelector('.hint')?.remove();}
+      if(waiting.shownUser){separator(waiting.userAt);waiting.shownUser=message(waiting.userText,waiting.userAt,{user:true});if(waiting.presentation.state.read)readReceipt(waiting.shownUser);$('screen').querySelector('.hint')?.remove();}
       waiting.presentation.paint();
     }
     if(openingWait)openingWait.presentation.paint();
@@ -404,6 +467,7 @@ async function view() {
   }
   const detached=node('div',undefined,'set');
   try{
+    if(tab==='settings'&&remote){remoteClientSettings(detached,requestRemoteAccess);$('screen').append(detached);window.scrollTo(0,0);return;}
     const markRead=await (tab==='news'?newsScreen(detached):tab==='note'?noteScreen(detached,version):settingsScreen(detached,partner.name));
     if(version!==viewVersion)return;
     $('screen').append(detached);
@@ -422,7 +486,7 @@ $('message').addEventListener('input',resizeMessage);
 window.addEventListener('resize',resizeMessage);
 $('composer').addEventListener('submit',send);
 $('message').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229&&!isTouch()){e.preventDefault();$('composer').requestSubmit();}});
-window.addEventListener('hashchange',view);
+window.addEventListener('hashchange',()=>{void view().catch(report);});
 // Failure text in the dock makes it taller; keep the last message clear of it.
 if(window.ResizeObserver)new ResizeObserver(()=>{
   const end=document.documentElement.scrollHeight-window.innerHeight-window.scrollY<180;
@@ -432,26 +496,81 @@ if(window.ResizeObserver)new ResizeObserver(()=>{
 }).observe($('composer'));
 const failurePoll=setInterval(()=>{if(ready&&!document.hidden)void refreshFailures();},10000);
 failurePoll.unref?.();
-window.addEventListener('focus',()=>{if(ready){void refreshFailures();void refreshNews();void syncTalk();}});
+window.addEventListener('focus',()=>{if(ready){void refreshFailures();if(!isRemoteClient())void refreshNews();void syncTalk();}});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&ready)void syncTalk();});
-const newsPoll=setInterval(()=>{if(ready&&!document.hidden)void refreshNews();},60000);newsPoll.unref?.();
+const newsPoll=setInterval(()=>{if(ready&&!document.hidden&&!isRemoteClient())void refreshNews();},60000);newsPoll.unref?.();
 // The one-time restore notice waits for the chat screen: after a restore without keys the
 // 「はじめに」 setup comes first, and its "open settings" link would not lead anywhere there.
 let restoreNoticePending=true;
 async function restoreNoticeOnTalk(){
   const tab=(location.hash.slice(1)||'talk').split('/')[0];
-  if(!restoreNoticePending||!ready||['note','settings','news'].includes(tab))return;
+  if(isRemoteClient()||!restoreNoticePending||!ready||['note','settings','news'].includes(tab))return;
   restoreNoticePending=false;
   const {showRestoreNotice}=await import('./restore.js');await showRestoreNotice();
 }
 window.addEventListener('hashchange',()=>{void restoreNoticeOnTalk().catch(()=>{});});
-(async()=>{try{
-  partner=(await api('/api/partner')).partner;
-  if(!partner&&partnerId){selectPartner('');partner=(await api('/api/partner')).partner;}
-  if(!partner){selectPartner('');location.replace('/wizard'+location.search);return;}
-  if(!location.hash.startsWith('#settings')&&await connectionGate($('screen'))){shell('settings',partner.name);$('composer').hidden=true;return;}
-  selectPartner(partner.id);look=await api('/api/look');setLookVersion(partner.id,look.version);$('message').placeholder=`${partner.name}に話しかける…`;
-  ({history,session}=await loadConversation());ready=true;await view();void restoreNoticeOnTalk().catch(()=>{});await markResidentReady();
+function lockRemote(){
+  ready=false;remoteAuthVersion++;viewVersion++;
+  clearSettingsNavigation();
+  for(const dialog of document.querySelectorAll('dialog[open]'))dialog.dispatchEvent(new window.Event('cancel',{cancelable:true}));
+  for(const cancel of bubbleCancels)cancel();bubbleCancels=[];
+  waiting?.presentation.finish();waiting=null;
+  stopVoice();mic.cancel();attachments.configure();setBusy(false);
+  activeSends=0;history=[];session=partner=look=band=null;preloadedLook=false;
+  $('menu').hidden=true;$('menu').replaceChildren();$('composer').hidden=true;
+  $('composer').querySelector('.engine-update-banner')?.remove();
+  $('message').value='';$('message').placeholder='';resizeMessage();
+  $('content').querySelector('.chat-band')?.remove();$('content').classList.remove('chat-col');
+  $('content').closest('.app').classList.add('remote-locked');
+  $('heading').closest('header').hidden=true;$('heading').textContent='';$('subtitle').textContent='';
+  for(const id of ['error','llm-failures']){$(id).replaceChildren();$(id).hidden=true;}
+}
+async function requestRemoteAccess(){
+  if(remoteCheck)return;
+  lockRemote();
+  const version=remoteAuthVersion;
+  const connect=()=>{window.history.replaceState(null,'','#talk');return requestRemoteAccess();};
+  remoteApproval($('screen'),{checking:true},requestRemoteAccess,connect);
+  remoteCheck=api('/api/remote/status').catch(()=>null);
+  const state=await remoteCheck;remoteCheck=null;
+  if(state?.approved===true){
+    try{await openApp(version);return;}
+    catch(error){
+      if(version!==remoteAuthVersion)return;
+      lockRemote();
+      remoteApproval($('screen'),{error:error.message},requestRemoteAccess,connect);return;
+    }
+  }
+  remoteApproval($('screen'),state,requestRemoteAccess,connect);
+}
+window.addEventListener('awalia-remote-auth-required',()=>{
+  document.documentElement.setAttribute('data-remote-client','');
+  void requestRemoteAccess();
+});
+
+async function openApp(authVersion=remoteAuthVersion){
+  const remote=isRemoteClient();
+  let selected=(await api('/api/partner')).partner;
+  if(authVersion!==remoteAuthVersion)return;
+  if(!selected&&partnerId){selectPartner('');selected=(await api('/api/partner')).partner;}
+  if(authVersion!==remoteAuthVersion)return;
+  if(!selected){
+    if(remote)throw new Error('PC の Awalia でパートナーを迎えてから、もう一度お試しください。');
+    selectPartner('');location.replace('/wizard'+location.search);return;
+  }
+  partner=selected;
+  if(!remote&&!location.hash.startsWith('#settings')&&await connectionGate($('screen'))){shell('settings',partner.name);$('composer').hidden=true;return;}
+  selectPartner(partner.id);
+  const nextLook=await api('/api/look');
+  if(authVersion!==remoteAuthVersion)return;
+  const conversation=await loadConversation();
+  if(authVersion!==remoteAuthVersion)return;
+  look=nextLook;({history,session}=conversation);
+  setLookVersion(partner.id,look.version);$('message').placeholder=`${partner.name}に話しかける…`;
+  $('content').closest('.app').classList.remove('remote-locked');$('menu').hidden=false;
+  ready=true;await view();
+  if(remote)return;
+  void restoreNoticeOnTalk().catch(()=>{});await markResidentReady();
   await startResident({opening,settings:()=>api('/api/settings'),busy:()=>busy||mic.active||!!openingWait,
     habit:()=>api('/api/proactive/habit',{session_id:session.id,after_turn_id:Math.max(0,...history.map(t=>t.id))}),
     idle:()=>api('/api/proactive/idle',{session_id:session.id,after_turn_id:Math.max(0,...history.map(t=>t.id))}),
@@ -464,4 +583,6 @@ window.addEventListener('hashchange',()=>{void restoreNoticeOnTalk().catch(()=>{
       pendingResidentFocus=true;
       await resumeResidentTalk();
     },onError:report});
-}catch(e){report(e);}})();
+}
+if(isRemoteClient())void requestRemoteAccess();
+else void openApp().catch(report);

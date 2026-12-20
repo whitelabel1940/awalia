@@ -19,7 +19,7 @@ if(mode.startsWith('k2_')){
   cfg.advanced_models=structuredClone(cfg.models);cfg.llm.mode='simple';cfg.ai_ready=false;
   cfg.models={actor:'openrouter/google/gemini-3.8-flash',judge:'openrouter/openai/gpt-6-luna',steward:'openrouter/google/gemini-3.8-flash',embedding:'openrouter/google/gemini-embedding-2',research:'openrouter/google/gemini-3.8-flash'};
   cfg.keys.openrouter=mode==='k2_callback'?'set':'unset';
-  if(mode==='k2_callback')dom.reconfigure({url:'https://unit.invalid/?openrouter=connected#settings'});
+  if(mode==='k2_callback')dom.reconfigure({url:'http://localhost/?openrouter=connected#settings'});
   if(['k2_first_run','k2_resume','k2_connection_fail'].includes(mode)){
     cfg.connection_verified=mode==='k2_resume';cfg.ai_ready=mode!=='k2_first_run';
   }

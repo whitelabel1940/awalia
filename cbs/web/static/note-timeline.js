@@ -31,7 +31,8 @@ function timelinePost(entry,name,expressions){
   const time=node('time',entry.time);
   time.dateTime=entry.created_at;
   meta.append(node('strong',name),time);
-  body.append(meta,node('p',plainMarkdown(entry.text),'timeline-text'));
+  body.append(meta);
+  if(entry.text)body.append(node('p',plainMarkdown(entry.text),'timeline-text'));
   if(entry.card)body.append(timelineCard(entry.card,entry.kind));
   post.append(face(name,entry.expression,expressions),body);
   return post;

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cbs-partner"
-version = "0.4.1"
+version = "0.4.2"
 description = "Awalia: a local app for growing a relationship with an AI partner"
 license = "AGPL-3.0-only"
 requires-python = ">=3.14"
@@ -17,7 +17,7 @@ local-embedding = ["onnxruntime>=1.24", "tokenizers>=0.22", "numpy>=2"]
 include = ["cbs*"]
 
 [tool.setuptools.package-data]
-cbs = ["prompts/*.md", "look_fields.yaml", "web/static/*", "web/static/brand/*"]
+cbs = ["prompts/*.md", "look_fields.yaml", "web/static/*", "web/static/brand/*", "voices/presets/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

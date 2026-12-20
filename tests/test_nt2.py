@@ -8,12 +8,12 @@ from cbs.note import timeline_entries, timeline_weeks
 from cbs.web import create_app
 
 
-def activity(db, cid, at, *, kind='daily_life', status='completed', note=None, sources=()):
+def activity(db, cid, at, *, kind='daily_life', status='completed', note=None, sources=(), summary='活動のまとめ'):
     run = db.execute("INSERT INTO inner_life_runs (character_id,created_at,action,reason,status,trace_json) "
                      "VALUES (?,?,'test','','completed','{}')", (cid, at)).lastrowid
     aid = db.execute('INSERT INTO activities (character_id,run_id,kind,topic,summary,sources_json,created_at,status) '
                      'VALUES (?,?,?,?,?,?,?,?)',
-                     (cid, run, kind, '活動の題', '活動のまとめ', json.dumps(sources), at, status)).lastrowid
+                     (cid, run, kind, '活動の題', summary, json.dumps(sources), at, status)).lastrowid
     if note is not None:
         db.execute("INSERT INTO note_entries (character_id,kind,source_id,text,created_at) VALUES (?,'activity',?,?,?)",
                    (cid, aid, json.dumps(note), at))
@@ -36,9 +36,9 @@ def test_timeline_merges_events_in_local_time_without_duplicates(store):
     monday = '2026-11-23T00:00:00'
     monday_utc = datetime.fromisoformat(monday).astimezone(timezone.utc).isoformat()
     with store.connect() as db:
-        legacy = activity(db, cid, sunday, note={'impression': '古い感想'})
+        legacy = activity(db, cid, sunday, summary='朝の一人称まとめ', note={'impression': 'パートナーは苦笑いしたようだ。'})
         first = activity(db, cid, monday_utc, note={'impression': '活動の感想'})
-        old_note = activity(db, cid, monday, kind='self_reflection', note={'summary': '古い要約'})
+        old_note = activity(db, cid, monday, kind='self_reflection', summary='', note={'summary': '古い要約'})
         monologue(db, cid, monday, f'activity:{first}', '前の独り言')
         monologue(db, cid, '2026-11-23T00:00:00.000002', f'activity:{first}', '同刻の前の独り言')
         monologue(db, cid, '2026-11-23T00:00:00.000002', f'activity:{first}', '新しい独り言')
@@ -76,7 +76,9 @@ def test_timeline_merges_events_in_local_time_without_duplicates(store):
     assert [(e['date'], e['time'], e['card']) for e in entries] == [('2026-11-23', '00:00', None)] * 5
     assert entries[2]['created_at'] == monday  # No matching memory_jobs row.
     assert entries[-1]['created_at'] == monday_utc
-    assert [e['id'] for e in timeline_entries(store, cid, until='2026-11-23')] == [f'activity:{legacy}']
+    assert [(e['id'], e['text']) for e in timeline_entries(store, cid, until='2026-11-23')] == [
+        (f'activity:{legacy}', '朝の一人称まとめ'),
+    ]
 
 
 def test_timeline_dates_conversation_monologues_by_chunk_end(store):
@@ -150,7 +152,7 @@ def test_timeline_reuses_public_cards_and_respects_monologue_setting(store):
     hidden = timeline_entries(store, cid, include_monologues=False)
     assert {e['source'] for e in hidden} == {'activity'}
     assert [(e['id'], e['text']) for e in hidden] == [
-        (e['id'], '活動のまとめ' if e['id'] == f'activity:{mono_only}' else '手帖の感想')
+        (e['id'], None if e['kind'] in card_kinds else '活動のまとめ')
         for e in rows if e['source'] == 'activity']
     assert timeline_weeks(store, cid, include_monologues=False)[0]['count'] == len(hidden)
 
@@ -189,7 +191,7 @@ def test_note_timeline_api_archive_validation_and_character_scope(pipeline):
     assert note['today_haru'] == '週7の独り言' and len(note['activity_weeks']) == 5
     endpoint = '/api/note/timeline'
     old = client.get(endpoint, params={'week': (start - timedelta(weeks=7)).isoformat()}).json()['timeline']
-    assert {e['text'] for e in old} == {'週7の独り言', '感想'}
+    assert {e['text'] for e in old} == {'週7の独り言', '活動のまとめ'}
     assert client.get(endpoint, params={'week': '2020-01-06'}).json() == {'timeline': []}
     assert client.get(endpoint).status_code == 422
     for week in ('2026-11-24', '2026-02-30', '20261123', '9999-12-27'):
@@ -197,11 +199,11 @@ def test_note_timeline_api_archive_validation_and_character_scope(pipeline):
         assert response.status_code == 422
         assert response.json()['detail'] == '週の開始日（月曜日）を確認してください。'
     other_rows = client.get(endpoint, params={'week': start.isoformat(), 'character_id': 'other'}).json()['timeline']
-    assert [e['text'] for e in other_rows] == ['別の独り言', '別の感想']
+    assert [e['text'] for e in other_rows] == ['別の独り言', '活動のまとめ']
     assert client.get(endpoint, params={'week': start.isoformat(), 'character_id': 'missing'}).status_code == 404
 
     p.config.inner.show_monologue = False
-    assert [e['text'] for e in client.get(endpoint, params={'week': start.isoformat()}).json()['timeline']] == ['感想']
+    assert [e['text'] for e in client.get(endpoint, params={'week': start.isoformat()}).json()['timeline']] == ['活動のまとめ']
     hidden = client.get('/api/note').json()
     assert hidden['today_haru'] is None and len(hidden['timeline']) == 4
     assert [w['count'] for w in hidden['timeline_weeks']] == [1] * 5

@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 
 const require=createRequire(import.meta.url),{JSDOM}=require('../.tmp/m9b_dom/node_modules/jsdom');
 const dom=new JSDOM(readFileSync(new URL('../cbs/web/static/index.html',import.meta.url),'utf8'),{
-  url:'https://unit.invalid/#note/partner',runScripts:'outside-only',
+  url:'http://localhost/#note/partner',runScripts:'outside-only',
 });
 for(const key of ['window','document','location','localStorage','history'])globalThis[key]=dom.window[key];
 window.scrollTo=()=>{};

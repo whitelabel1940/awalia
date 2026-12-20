@@ -97,7 +97,7 @@ export function sequence(parent,screens,{telemetryFirst=null,showCount=true,setu
   let index=0,revision=0;const history=[];
   function backTo(id){const target=screens.findIndex(s=>s.id===id),at=history.lastIndexOf(target);if(at>=0)history.splice(at);return show(target,{remember:false,top:true});}
   async function show(next,{remember=true,top=false}={}){
-    const previous=revision?index:-1;if(remember&&next!==index)history.push(index);index=next;const token=++revision;
+    const previous=revision?index:-1;screens[previous]?.onExit?.();if(remember&&next!==index)history.push(index);index=next;const token=++revision;
     const scrollTop=document.scrollingElement?.scrollTop||0,jobProgress=document.getElementById('progress');parent.replaceChildren();const keep=next===previous&&!top;if(!keep)window.scrollTo?.(0,0);const screen=screens[index];
     if(telemetryFirst!==null&&ONBOARDING_STEPS.includes(screen.id)&&!visitedSteps.has(screen.id)){visitedSteps.add(screen.id);void api('/api/telemetry/step',{step:screen.id,first:telemetryFirst}).catch(()=>{});}
     // Only the cover sits in the middle; chapter headings stay at the same height.
@@ -162,7 +162,7 @@ export const ONBOARDING_STEPS = `welcome ai method oauth combination kind actor 
 bringing profile import world partner-fields user-fields now likes now-question course scenes scenes-question
 open-style depth depth-question life life-question more more-question checks review confirmation review-wait
 look look-style look-profile look-face look-hair look-outfit look-confirm look-sheet look-single look-faces
-look-cover look-cover-import voice voice-autoplay voice-engine voice-download voice-method voice-description
+look-cover look-cover-import voice voice-autoplay voice-engine voice-download voice-method voice-preset voice-description
 voice-reference voice-url voice-model voice-name voice-style voice-confirm voice_input input-model
 input-download input-device input-options input-confirm export export-trial export-options export-confirm done
 entry-summary entry-actor entry-custom`.split(/\s+/);

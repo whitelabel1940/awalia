@@ -3,7 +3,7 @@ import {createRequire} from 'node:module';
 import {readFileSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
 const require=createRequire(import.meta.url),{JSDOM}=require('../.tmp/m9b_dom/node_modules/jsdom');
-const dom=new JSDOM(readFileSync(new URL('../cbs/web/static/index.html',import.meta.url),'utf8'),{url:'https://unit.invalid/#settings/partner/requests'});
+const dom=new JSDOM(readFileSync(new URL('../cbs/web/static/index.html',import.meta.url),'utf8'),{url:'http://localhost/#settings/partner/requests'});
 for(const key of ['window','document','location','localStorage','history'])globalThis[key]=dom.window[key];
 const scrolled=[];window.scrollTo=()=>{};dom.window.HTMLElement.prototype.scrollIntoView=function(){scrolled.push(this.id);};
 dom.window.HTMLDialogElement.prototype.showModal=function(){this.open=true;};dom.window.HTMLDialogElement.prototype.close=function(){this.open=false;};

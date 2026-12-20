@@ -4,6 +4,7 @@ from copy import deepcopy
 import json
 from time import perf_counter
 
+from cbs.config import OPENROUTER_DECISION_MODEL
 from cbs.llm import LLMResult
 from cbs.llm.cost import for_step
 from cbs.runtime import read_prompt
@@ -15,7 +16,8 @@ def questions_for(ctx):
         item = deepcopy(templates[name])
         item['instructions'] = item['instructions'].format_map(defaultdict(str, values))
         return item
-    q = {key: template(key) for key in ('emotional_weight', 'asks_about_past', 'user_disclosure', 'reveal_secret', 'reveal_manner')}
+    q = {key: template(key) for key in ('emotional_weight', 'asks_about_past', 'user_disclosure', 'reveal_secret',
+                                       'reveal_manner', 'need_verbatim')}
     q['reveal_secret']['criteria'].update({s['id']: s['about'] for s in ctx['secrets']})
     for i, d in enumerate(ctx['domains']):
         q[f'domain_{i}'] = template('domain', **d)
@@ -32,9 +34,10 @@ def questions_for(ctx):
     return q
 
 
-def skip_reason(config):
-    if config.models.decision and config.models.decision.startswith('openrouter/') and config.llm.zdr_only:
-        return 'zdr_only: systemone provider retention policy unverified'
+def skip_reason(config, *, model=None):
+    model = config.models.decision if model is None else model
+    if config.llm.zdr_only and model and model.startswith('openrouter/') and model != OPENROUTER_DECISION_MODEL:
+        return 'zdr_only: Decision model does not support ZDR'
     return None
 
 
@@ -57,6 +60,7 @@ def prejudge(client, config, system, messages, metadata, *, capture=None, purpos
         v = result.values
         data = {'emotional_weight': ['low', 'medium', 'high'][int(v['emotional_weight'])],
                 'user_disclosure': 'yes' if v['user_disclosure'] else 'no',
+                'need_verbatim': bool(v.get('need_verbatim', False)),
                 'past_reference': {'asks_about_past': v['asks_about_past'], 'targets': []},
                 'domains_touched': [{'id': d['id'], 'strength': v[f'domain_{i}']} for i, d in enumerate(ctx['domains']) if v[f'domain_{i}'] != 'none'],
                 'signatures_relevant': [s['id'] for i, s in enumerate(ctx['signatures']) if v[f'signature_{i}']],

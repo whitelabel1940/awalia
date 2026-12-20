@@ -20,8 +20,8 @@ const providerDescriptions={
 export function decisionChoices(models){
   const providers=new Set(['actor','judge'].map(r=>models[r]?.split('/')[0]));
   return ['gemini','openrouter'].filter(p=>providers.has(p)).map(p=>[
-    p==='gemini'?'gemini/gemini-decision-1':'openrouter/google/gemini-decision-1',
-    `Gemini Decision 1（${p==='gemini'?'Gemini':'OpenRouter'}）`]);
+    p==='gemini'?'gemini/gemini-decision-2':simpleDecisionDefault,
+    `Gemini Decision 2（${p==='gemini'?'Gemini':'OpenRouter'}）`]);
 }
 export function reconcileDecision(models){
   const choices=decisionChoices(models);

@@ -66,7 +66,8 @@ def compact_trace(value, *, keep_packet=False):
 
 
 TRACE_MAGIC = b'CBSZ1\0'
-TRACE_COLUMNS = frozenset(('trace_json', 'input_json', 'before_json', 'after_json'))
+TRACE_COLUMNS = frozenset(('trace_json', 'input_json', 'before_json', 'after_json',
+                           'output_json', 'application_json', 'diff_json'))
 
 
 def trace_text(value):
@@ -115,6 +116,16 @@ TRACE_POLICIES = {
     'bootstrap_augments': ('input_json', 't.created_at', '', '0'),
 }
 
+LOSSLESS_JSON_COLUMNS = (
+    ('thread_history', ('before_json', 'after_json')),
+    ('steward_runs', ('output_json', 'application_json')),
+    ('model_versions', ('diff_json',)),
+)
+
+
+def _byte_length(value):
+    return len(value.encode('utf-8') if isinstance(value, str) else value)
+
 
 def pending_trace(value):
     return isinstance(value, dict) and (value.get('followups_pending') or
@@ -159,7 +170,7 @@ def rewrite_traces(db, *, days=2, backup=False):
                     encoded = trace_text(encoded)
                 if encoded != original:
                     db.execute(f'UPDATE {table} SET {column}=? WHERE rowid=?', (encoded, ident))
-                    saved += len(original if isinstance(original, bytes) else original.encode('utf-8')) - len(encoded if isinstance(encoded, bytes) else encoded.encode('utf-8'))
+                    saved += _byte_length(original) - _byte_length(encoded)
                     rows += 1
                 checkpoint()
     # Undo journals embed trace_json strings. Apply the same compact representation
@@ -171,6 +182,8 @@ def rewrite_traces(db, *, days=2, backup=False):
             with db:
                 db.execute('BEGIN IMMEDIATE')
                 row = db.execute('SELECT before_json,after_json FROM import_changes WHERE id=?', (ident,)).fetchone()
+                if row is None:
+                    continue
                 for column, original in zip(('before_json', 'after_json'), row):
                     if original is None:
                         continue
@@ -182,8 +195,30 @@ def rewrite_traces(db, *, days=2, backup=False):
                         encoded = trace_text(encoded)
                     if encoded != original:
                         rows += 1
-                        saved += len(original if isinstance(original, bytes) else original.encode('utf-8')) - len(encoded if isinstance(encoded, bytes) else encoded.encode('utf-8'))
+                        saved += _byte_length(original) - _byte_length(encoded)
                         db.execute(f'UPDATE import_changes SET {column}=? WHERE id=?', (encoded, ident))
+                checkpoint()
+    encode = trace_text if backup else pack_trace
+    for table, columns in LOSSLESS_JSON_COLUMNS:
+        if table not in tables:
+            continue
+        checkpoint()
+        ids = [r[0] for r in db.execute(f'SELECT rowid FROM {table}')]
+        for ident in ids:
+            checkpoint()
+            with db:
+                db.execute('BEGIN IMMEDIATE')
+                row = db.execute(f'SELECT {",".join(columns)} FROM {table} WHERE rowid=?', (ident,)).fetchone()
+                if row is None:
+                    continue
+                for column, original in zip(columns, row):
+                    if original is None:
+                        continue
+                    encoded = encode(original)
+                    if encoded != original:
+                        db.execute(f'UPDATE {table} SET {column}=? WHERE rowid=?', (encoded, ident))
+                        saved += _byte_length(original) - _byte_length(encoded)
+                        rows += 1
                 checkpoint()
     return {'rows': rows, 'bytes_removed': saved}
 
@@ -238,20 +273,23 @@ class StorageStore:
                 vacuum_traces(db, self.upkeep_stop)
         return result
 
+    def vacuum_storage(self):
+        with closing(sqlite3.connect(self.path, timeout=.2)) as db:
+            vacuum_traces(db, self.upkeep_stop)
+
     def shrink_once(self, days=2):
-        """Background R13 conversion. Mark done only after a successful VACUUM."""
+        """Background storage conversion. Mark done only after a successful VACUUM."""
         from cbs.shutdown import checkpoint
+        migrations = ('trace-zlib-v1', 'storage-zlib-v2')
         checkpoint()
         with closing(sqlite3.connect(self.path, timeout=.2)) as db, db:
             db.execute('CREATE TABLE IF NOT EXISTS storage_migrations (name TEXT PRIMARY KEY)')
-            if db.execute("SELECT 1 FROM storage_migrations WHERE name='trace-zlib-v1'").fetchone():
+            if db.execute('SELECT COUNT(*) FROM storage_migrations WHERE name IN (?, ?)', migrations).fetchone()[0] == len(migrations):
                 return
         self.trim_traces(days, vacuum=False)
-        checkpoint()
-        with closing(sqlite3.connect(self.path, timeout=.2)) as db:
-            vacuum_traces(db, self.upkeep_stop)
+        self.vacuum_storage()
         checkpoint()
         with closing(sqlite3.connect(self.path, timeout=.2)) as db, db:
-            db.execute("INSERT OR IGNORE INTO storage_migrations VALUES ('trace-zlib-v1')")
+            db.executemany('INSERT OR IGNORE INTO storage_migrations VALUES (?)', ((name,) for name in migrations))
             checkpoint()
         return True

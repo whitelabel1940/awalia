@@ -296,7 +296,7 @@ def test_failure_at_last_settings_move_restores_new_partner_photos_and_absent_fo
 def test_api_preview_cancel_stage_owner_restart_and_one_time_notice(sample):
     p, data, chars, config, archive, manifest = sample
     app = create_app(p, settings_dir=data, characters_root=chars, resident_token='synthetic-owner', shutdown=lambda: None)
-    client = TestClient(app, client=('127.0.0.1', 1234))
+    client = TestClient(app, base_url='http://127.0.0.1', client=('127.0.0.1', 1234))
     headers = {'X-Awalia-Desktop': 'synthetic-owner'}
     assert client.get('/api/resident/restore-ready').status_code == 403
     assert not client.get('/api/resident/restore-ready', headers=headers).json()['ready']

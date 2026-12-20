@@ -12,7 +12,7 @@ import {newLook, saveLook, lookSnapshot} from './look-editor.js';
 import {onboardingFinishing} from './onboarding-finishing.js';
 import {voiceSettings} from './voice.js';
 import {embeddingDownload} from './embedding-download.js';
-import {aiQuestionChoices,simpleDecisionDefault,simpleDecisionLabel,simpleDecisionChoices,simpleDecisionZdrNote} from './setting-choices.js';
+import {aiQuestionChoices,simpleDecisionDefault,simpleDecisionLabel,simpleDecisionChoices} from './setting-choices.js';
 import {importSettings} from './import.js';
 import {backupSettings} from './backup.js';
 import {residentControls} from './resident.js';
@@ -142,7 +142,6 @@ export async function settingsScreen(parent, name, {setup=false}={}) {
     }
   }
   select(simple,simpleDecisionLabel,simpleDecisionChoices,draft.simple.decision,v=>draft.simple.decision=v);
-  const decisionZdrNote=node('p',simpleDecisionZdrNote,'small muted');decisionZdrNote.hidden=!draft.llm.zdr_only;simple.append(decisionZdrNote);
   simple.append(node('p','料金は100万トークンあたりの参考値です。実際の料金は OpenRouter で確認してください。一覧にないモデルは動作未確認です。','small muted'));
   simple.append(node('p','記憶の検索モデルは固定です。変更する場合は詳細設定を使います。','small muted'));
   const advanced=node('div');ai.append(advanced);advanced.hidden=draft.llm.mode!=='advanced';
@@ -159,7 +158,7 @@ export async function settingsScreen(parent, name, {setup=false}={}) {
     }
     renderCredentials();syncPreset();
   });presetBox.append(presetNote);
-  const zdrLabel=node('label',undefined,'switch'),zdr=node('input');zdr.type='checkbox';zdr.checked=draft.llm.zdr_only;zdr.onchange=()=>{draft.llm.zdr_only=zdr.checked;decisionZdrNote.hidden=!zdr.checked;};
+  const zdrLabel=node('label',undefined,'switch'),zdr=node('input');zdr.type='checkbox';zdr.checked=draft.llm.zdr_only;zdr.onchange=()=>{draft.llm.zdr_only=zdr.checked;};
   zdrLabel.append(zdr,node('span','会話を保存しない提供元だけを使う（OpenRouter）'));ai.append(zdrLabel);
   ai.append(node('p','オンにすると、送った内容を保存しないと申告している提供元だけを使います。使える提供元が減るため、返事が遅くなったり、混み合って失敗したりすることがあります。動画を観る活動は使えなくなります。どの提供元も会話を学習には使わないと申告しています。OpenRouter 以外の接続（Gemini 直接・ローカルモデル）には影響しません。','small muted'));
   function showMode(){for(const role of ['embedding','stt'])if(localBoxes[role])localBoxes[role].hidden=roles[role].provider!=='local';simple.hidden=draft.llm.mode!=='simple';advanced.hidden=draft.llm.mode!=='advanced';for(const input of advanced.querySelectorAll('input,select'))input.disabled=draft.llm.mode!=='advanced';for(const role of ['decision','vision','stt'])if(roleInputs[role]){roleInputs[role].model.disabled=draft.llm.mode!=='advanced'||roles[role].provider==='none';roleInputs[role].model.required=roles[role].provider!=='none';}void downloads.refresh();void sttDownloads.refresh();}
@@ -168,7 +167,7 @@ export async function settingsScreen(parent, name, {setup=false}={}) {
   const roles={},roleInputs={},localBoxes={},lastProvider={};
   // The model a provider uses for this role: its transcription candidate, a preset's choice, or the first local model.
   const defaultModel=(role,provider)=>{
-    if(role==='decision')return provider==='openrouter'?'openrouter/google/gemini-decision-1':provider==='gemini'?'gemini/gemini-decision-1':'';
+    if(role==='decision')return provider==='openrouter'?simpleDecisionDefault:provider==='gemini'?'gemini/gemini-decision-2':'';
     if(role==='stt'){const local=Object.keys(cfg.stt?.local_models||{})[0];return provider==='local'?(local&&'local/'+local):Object.keys(cfg.stt?.candidates||{}).find(m=>m.startsWith(provider+'/'));}
     return provider==='local'?'local/ruri-v3-130m':presets.map(p=>p.models[role]).find(m=>m?.startsWith(provider+'/'));
   };

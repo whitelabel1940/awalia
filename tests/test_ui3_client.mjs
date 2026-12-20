@@ -12,6 +12,7 @@ const calls=[],result=x=>new Response(JSON.stringify(x));
 globalThis.fetch=async(path,options={})=>{
   const url=new URL(path,location.href),route=url.pathname,body=options.body?JSON.parse(options.body):null;calls.push({url,body});
   if(route==='/api/settings'){if(body)for(const [k,v]of Object.entries(body))Object.assign(cfg[k],v);return result(cfg);}
+  if(route==='/api/remote/devices')return result({enabled:false,devices:[],pairing:{active:false,expires_at:null}});
   if(route==='/api/partner/requests')return result({version:0,fields:{},lines:[],limits:{max_lines:40,max_line_chars:300,max_field_chars:1000}});
   if(route==='/api/persona')return result({ai_question:'honest'});
   if(route==='/api/characters/yuki/augment')return result({questions:unanswered?[{}]:[]});
@@ -44,7 +45,7 @@ await change(talk,true);assert(!frequency.disabled);assert.equal(frequency.value
 assert.deepEqual(calls.filter(c=>c.body&&c.url.pathname==='/api/settings').at(-1).body,{autonomy:{opening:'reserved',idle_nudge:true}});
 cfg.autonomy.opening='off';cfg.autonomy.idle_nudge=true;await mount();pace=document.getElementById('settings-content');talk=field(pace,'自分から話しかける');frequency=field(pace,'話しかける頻度');assert(!talk.checked);assert(frequency.disabled);assert.equal(frequency.value,'normal');
 location.hash='#settings/relationship';await mount();assert(root.textContent.includes('まだ答えていない質問'));assert(root.textContent.includes('ユキを迎えた時に答えなかった、性格や過去の場面についての質問です。答えるとユキの人となりに加わります。'));assert(root.querySelector('a[href="/wizard?augment=yuki"]'));unanswered=false;await mount();assert(!root.textContent.includes('まだ答えていない質問'));
-location.hash='#settings/screen';await mount();assert.deepEqual([...root.querySelectorAll('.card>h3')].map(e=>e.textContent),['画面の見た目','会話とノートの表示','声で入力する']);for(const title of ['外観','返答を分けて出す','ユキのことを新しく知った時に知らせる','ノートに「今日のユキ」を表示する'])assert(field(root,title));
+location.hash='#settings/screen';await mount();assert.deepEqual([...root.querySelectorAll('.card>h3')].map(e=>e.textContent),['画面の見た目','会話とノートの表示','声で入力する','スマホからの接続']);for(const title of ['外観','返答を分けて出す','ユキのことを新しく知った時に知らせる','ノートに「今日のユキ」を表示する'])assert(field(root,title));
 location.hash='#settings/data';await mount();assert(root.textContent.includes('ユキとの以前の会話として、元の日付のまま覚えます。'));await click(root,'ChatGPT や Claude の会話を取り込む');await click(root,'ほかの場所の会話を足す');assert(root.textContent.includes('ChatGPT・Claudeのエクスポートしたファイル'));
 const nativeCalls=[];window.__TAURI__={core:{invoke:async(command,args)=>{nativeCalls.push({command,args});if(command==='resident_preferences')return {preferences:{alwaysVisible:true,faceSize:96,chimeEnabled:true,chimeVolume:40,idleMotion:false,shortcut:null}};if(command==='resident_ptt_preferences')return {shortcut:null};if(command==='resident_sync')return;throw Error('Unexpected native command '+command);}}};
 location.hash='#settings/screen';await mount();const nativeCard=document.getElementById('resident-always-visible').closest('.card');assert.equal(nativeCard.querySelector('h3').textContent,'常駐アプリ');assert.equal(document.getElementById('resident-ptt-shortcut').closest('.card').querySelector('h3').textContent,'声で入力する');assert(!root.querySelector('#resident-chime-enabled'));await change(root.querySelector('#resident-always-visible'),false);assert(nativeCalls.some(c=>c.command==='resident_preferences'&&c.args?.preferences));

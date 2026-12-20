@@ -42,13 +42,15 @@ export async function inferenceSetting(parent,initial) {
   input.onchange=async()=>{if(input.checked){choice.hidden=false;input.disabled=true;}else{input.disabled=true;try{await api('/api/note/inference',{stopped:false},'PUT');data.stopped=false;}catch(e){input.checked=true;report(e);}finally{input.disabled=false;}}};
 }
 
-function facts(parent,items,refresh,name,view,key){
+function facts(parent,items,refresh,name,view,key,readOnly=false){
   const body=node('div'),more=node('div');parent.append(body,more);
   if(!items.length)parent.append(node('p','まだ書き留めたことはありません。','small muted'));
   function render(){
     body.replaceChildren();more.replaceChildren();
     for(const fact of items.slice(0,view[key])){
-      const row=node('article',undefined,'note-entry');row.append(node('p',fact.content));const controls=node('div',undefined,'row');row.append(controls);body.append(row);
+      const row=node('article',undefined,'note-entry');row.append(node('p',fact.content));body.append(row);
+      if(readOnly)continue;
+      const controls=node('div',undefined,'row');row.append(controls);
       if(fact.private){
         if(fact.category_label)row.append(node('p',fact.category_label,'small muted'));
         const initial=fact.mention_override==null?'default':String(fact.mention_override);
@@ -64,7 +66,7 @@ function facts(parent,items,refresh,name,view,key){
   render();
 }
 
-export async function knowingScreen(parent,data,name,refresh,{shared=false,factView={public:5,private:5,privateOpen:false}}={}) {
+export async function knowingScreen(parent,data,name,refresh,{shared=false,readOnly=false,factView={public:5,private:5,privateOpen:false}}={}) {
   if(data.stopped&&!shared)parent.append(node('p','今は、はっきり話したことだけを覚えています。','muted'));
   const labels=shared?{shared:'ふたりの間のこと'}:{interaction:'関わり方',interest:'好きなこと・気になること',situation:'今のこと'};
   for(const [kind,title]of Object.entries(labels)){
@@ -78,7 +80,9 @@ export async function knowingScreen(parent,data,name,refresh,{shared=false,factV
       if(item.status==='review')row.append(node('p','教えてくれたことをもとに、見直しています。','small muted'));
       const why=node('details'),summary=node('summary','なぜそう思った？');why.append(summary);
       for(const o of [...item.evidence,...item.counterevidence])why.append(node('p',`${new Date(o.observed_at).toLocaleDateString('ja-JP')} ${o.summary}`,'small'));
-      row.append(why);const controls=node('div',undefined,'row');row.append(controls);section.append(row);
+      row.append(why);section.append(row);
+      if(readOnly)continue;
+      const controls=node('div',undefined,'row');row.append(controls);
       async function update(action,detail=''){await api(`/api/note/understandings/${item.id}`,{action,detail},'PUT');await refresh();}
       if(item.stage!=='known')action(controls,'合ってる',()=>update('agree'));
       action(controls,'違う',()=>{const edit=node('div',undefined,'set');let detail='';field(edit,'どこが違う？（一言でも、空欄でも）','',v=>detail=v);action(edit,'伝える',()=>update('disagree',detail));action(edit,'戻る',()=>edit.remove());row.append(edit);});
@@ -86,7 +90,11 @@ export async function knowingScreen(parent,data,name,refresh,{shared=false,factV
     }
   }
   if(shared)return;
-  const explicit=node('section',undefined,'card');explicit.append(node('h3','あなたが話してくれたこと'));facts(explicit,data.facts,refresh,name,factView,'public');parent.append(explicit);
+  const explicit=node('section',undefined,'card');explicit.append(node('h3','あなたが話してくれたこと'));facts(explicit,data.facts,refresh,name,factView,'public',readOnly);parent.append(explicit);
+  if(readOnly){
+    parent.append(node('p','プライベートなことや記録の編集は PC の Awalia から行えます。','small muted'));
+    return;
+  }
   const privateSection=node('details',undefined,'card');privateSection.append(node('summary','もっとプライベートなこと'));parent.append(privateSection);
   privateSection.addEventListener('toggle',async()=>{factView.privateOpen=privateSection.open;if(!privateSection.open||privateSection.dataset.loaded)return;const body=node('div');privateSection.append(body);try{const privateData=await api('/api/note/private');facts(body,privateData.facts,refresh,name,factView,'private');privateSection.dataset.loaded='true';}catch(e){body.textContent='読み込めませんでした。開き直してください。';}});
   privateSection.open=factView.privateOpen;

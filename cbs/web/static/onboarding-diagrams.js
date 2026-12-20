@@ -14,6 +14,7 @@ const drawings={
   disk:'<rect x="7" y="7" width="34" height="35" rx="4"/><path d="M7 32h34M15 34v4m5-4v4"/><circle cx="24" cy="19" r="7"/>',
   copy:'<rect x="16" y="13" width="24" height="28" rx="3"/><path d="M32 8H10a3 3 0 0 0-3 3v24m15-14h12m-12 6h12m-12 6h8"/>',
   picture:'<rect x="4" y="9" width="40" height="30" rx="3"/><circle cx="32" cy="18" r="3"/><path d="M4 34 16 23l8 8 7-5 13 12"/>',
+  speaker:'<path d="M9 18h8l10-8v28l-10-8H9Z"/><path d="M32 18a8 8 0 0 1 0 12m4-16a13 13 0 0 1 0 20"/>',
   import:'<path d="M7 28v12h34V28M24 6v25m-8-8 8 8 8-8"/>'
 };
 
@@ -199,11 +200,15 @@ const diagrams={
     `
   },
   'voice-modes':{
-    height:198,
-    description:'声の作り方は二つ。説明文から作る方法と、利用する権利を持つ WAV の見本の声から作る方法があります。',
+    height:182,
+    description:'声の決め方は三つ。用意された 12 種類の声から選ぶ方法、説明文から作る方法、利用する権利を持つ WAV の見本の声から作る方法があります。',
     art:`
-      ${optionPanel(16,'page','説明文から作る',['声の特徴を言葉で伝える'],'diagram-wash')}
-      ${optionPanel(276,'waveform','見本の声から作る',['WAV の音声を使う'])}
+      ${[[86,'speaker','用意された声','12 種類から選ぶ'],[260,'page','説明文で作る','言葉で伝える'],[434,'waveform','見本の声で作る','WAV を使う']].map(([x,art,title,note],i)=>`
+        ${panel(x-70,16,140,150,i===0?'diagram-wash':'diagram-paper')}
+        ${sketch(art,x-24,36)}
+        ${label(x,112,title,'diagram-step')}
+        ${label(x,141,note,'diagram-note diagram-compact')}
+      `).join('')}
     `
   },
   'stt-modes':{

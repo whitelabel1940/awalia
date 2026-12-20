@@ -1,0 +1,88 @@
+{
+  "presets": [
+    {
+      "id": "f1",
+      "group": "female",
+      "label": "幼く柔らかな少女",
+      "file": "f1.gguf",
+      "preview": "f1.mp3"
+    },
+    {
+      "id": "f2",
+      "group": "female",
+      "label": "明るく生意気な少女",
+      "file": "f2.gguf",
+      "preview": "f2.mp3"
+    },
+    {
+      "id": "f3",
+      "group": "female",
+      "label": "元気な若い女性",
+      "file": "f3.gguf",
+      "preview": "f3.mp3"
+    },
+    {
+      "id": "f4",
+      "group": "female",
+      "label": "優しく穏やかな若い女性",
+      "file": "f4.gguf",
+      "preview": "f4.mp3"
+    },
+    {
+      "id": "f5",
+      "group": "female",
+      "label": "落ち着いた若い女性",
+      "file": "f5.gguf",
+      "preview": "f5.mp3"
+    },
+    {
+      "id": "f6",
+      "group": "female",
+      "label": "クールな大人女性",
+      "file": "f6.gguf",
+      "preview": "f6.mp3"
+    },
+    {
+      "id": "m1",
+      "group": "male",
+      "label": "幼く柔らかな少年",
+      "file": "m1.gguf",
+      "preview": "m1.mp3"
+    },
+    {
+      "id": "m2",
+      "group": "male",
+      "label": "明るく元気な少年",
+      "file": "m2.gguf",
+      "preview": "m2.mp3"
+    },
+    {
+      "id": "m3",
+      "group": "male",
+      "label": "優しく穏やかな青年",
+      "file": "m3.gguf",
+      "preview": "m3.mp3"
+    },
+    {
+      "id": "m4",
+      "group": "male",
+      "label": "爽やかで快活な青年",
+      "file": "m4.gguf",
+      "preview": "m4.mp3"
+    },
+    {
+      "id": "m5",
+      "group": "male",
+      "label": "落ち着いた低めの大人男性",
+      "file": "m5.gguf",
+      "preview": "m5.mp3"
+    },
+    {
+      "id": "m6",
+      "group": "male",
+      "label": "渋みのある壮年男性",
+      "file": "m6.gguf",
+      "preview": "m6.mp3"
+    }
+  ]
+}

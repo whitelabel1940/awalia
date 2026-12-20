@@ -60,11 +60,12 @@ def test_style_is_only_in_request(expression):
     text = '今日は一緒に話せてうれしい。'
     cfg = TTSConfig()
     payload = speech_payload(text, expression, cfg, VoiceConfig(description='柔らかな声', seed=123))
-    prefix = cfg.styles['speech.cpp'].values[expression]
-    assert payload['input'] == (prefix + ' ' if prefix else '') + text
+    instruction = cfg.styles['speech.cpp'].values[expression]
+    assert payload['input'] == text
     assert text == '今日は一緒に話せてうれしい。'
     assert payload['seed'] == 123 and payload['voice'] == 'none'
-    assert payload['instructions'] == '柔らかな声'
+    assert payload['voice_caption'] == '柔らかな声'
+    assert payload.get('instructions', '') == instruction
     cfg.engine = 'external'
     assert speech_payload(text, expression, cfg, VoiceConfig())['input'] == text
     cfg.styles['external'] = VoiceStyle(mode='instructions', values={expression: '静かに'})
@@ -162,14 +163,16 @@ def test_api_upload_preview_turn_ownership_and_late_expression(pipeline, tmp_pat
         assert client.put('/api/voice', json={**voice, 'reference': '../other.wav'}).status_code == 422
         response = client.post('/api/voice/preview', json={'text': 'こんにちは。', 'expression': 'sad'})
         assert response.status_code == 200 and response.content[:4] == b'RIFF'
-        assert transport.calls[-1][1]['input'] == '😢 こんにちは。'
+        assert transport.calls[-1][1]['input'] == 'こんにちは。'
+        assert transport.calls[-1][1]['instructions'] == TTSConfig().styles['speech.cpp'].values['sad']
         assert transport.calls[-1][1]['voice'] == 'partner'
         session = pipeline.store.create_session('fixture')
         turn = pipeline.store.add_turn(session['id'], 'おはよう', 'こんにちは。', {'Expression': {'state': 'pending'}}, expression='thinking')
         assert client.post(f'/api/turns/{turn}/audio').status_code == 409
         pipeline.store.finish_expression(turn, 'smile', {'Expression': {'output': {'expression': 'smile'}}})
         assert client.post(f'/api/turns/{turn}/audio').status_code == 200
-        assert transport.calls[-1][1]['input'] == '😊 こんにちは。'
+        assert transport.calls[-1][1]['input'] == 'こんにちは。'
+        assert transport.calls[-1][1]['instructions'] == TTSConfig().styles['speech.cpp'].values['smile']
         history = client.get(f"/api/sessions/{session['id']}/turns").json()
         assert history[-1]['assistant_text'] == 'こんにちは。' and history[-1]['user_text'] == 'おはよう'
         other = pipeline.store.create_session('someone_else')
@@ -215,7 +218,7 @@ def test_child_lifecycle_device_warmup_clone_and_restart(tmp_path, monkeypatch, 
         commands.append(command)
         return SimpleNamespace(stdout=b'Vulkan0  gpu  Fake' if gpu else b'CPU cpu Fake')
     monkeypatch.setattr(tts.subprocess, 'run', run)
-    monkeypatch.setattr('cbs.tts_download.installed_model', lambda exe, quant: 'existing-' + quant + '.gguf')
+    monkeypatch.setattr('cbs.tts_download.installed_model_info', lambda exe, quant, device: ('existing-' + quant + '.gguf', 'irodori-tts'))
     class Process:
         code = None
         def poll(self): return self.code

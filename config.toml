@@ -39,7 +39,7 @@ reasoning_effort = { actor = "low", judge = "low", steward = "low" }
 # base_url = "http://localhost:11434/v1"
 
 [models]
-decision = "gemini/gemini-decision-1"
+decision = "gemini/gemini-decision-2"
 actor = "gemini-3.8-flash"
 # 判断層（Pre-Judge / Post-Check）は GPT-6 Luna（Decision Model 研究で精度・価格とも最良）
 judge = "openai/gpt-6-luna"
@@ -51,7 +51,7 @@ vision = "gemini-3.8-flash"
 stt = "gemini/gemini-3.8-flash"
 
 [simple.models]
-decision = "openrouter/google/gemini-decision-1"
+decision = "openrouter/google/gemini-decision-2"
 actor = "openrouter/google/gemini-3.8-flash"
 judge = "openrouter/openai/gpt-6-luna"
 steward = "openrouter/openai/gpt-6-luna"
@@ -65,12 +65,12 @@ stt = "openrouter/google/gemini-3.8-flash"
 id = "mixed"
 label = "複数の AI を組み合わせて使う（推奨）"
 description = "OpenRouter のキーひとつで、役ごとに AI を組み合わせます。"
-models = { decision = "openrouter/google/gemini-decision-1", actor = "openrouter/google/gemini-3.8-flash", judge = "openrouter/openai/gpt-6-luna", steward = "openrouter/openai/gpt-6-luna", embedding = "openrouter/google/gemini-embedding-2", research = "openrouter/google/gemini-3.8-flash", vision = "openrouter/google/gemini-3.8-flash", stt = "openrouter/google/gemini-3.8-flash" }
+models = { decision = "openrouter/google/gemini-decision-2", actor = "openrouter/google/gemini-3.8-flash", judge = "openrouter/openai/gpt-6-luna", steward = "openrouter/openai/gpt-6-luna", embedding = "openrouter/google/gemini-embedding-2", research = "openrouter/google/gemini-3.8-flash", vision = "openrouter/google/gemini-3.8-flash", stt = "openrouter/google/gemini-3.8-flash" }
 
 [[advanced.presets]]
 id = "gemini"
 label = "Gemini だけで使う"
-models = { decision = "gemini/gemini-decision-1", actor = "gemini/gemini-3.8-flash", judge = "gemini/gemini-3.8-flash", steward = "gemini/gemini-3.5-flash-lite", embedding = "gemini/gemini-embedding-2", research = "gemini/gemini-3.8-flash", vision = "gemini/gemini-3.8-flash", stt = "gemini/gemini-3.8-flash" }
+models = { decision = "gemini/gemini-decision-2", actor = "gemini/gemini-3.8-flash", judge = "gemini/gemini-3.8-flash", steward = "gemini/gemini-3.5-flash-lite", embedding = "gemini/gemini-embedding-2", research = "gemini/gemini-3.8-flash", vision = "gemini/gemini-3.8-flash", stt = "gemini/gemini-3.8-flash" }
 
 [[advanced.presets]]
 id = "claude"
@@ -164,6 +164,10 @@ pause_autonomy = false
 [costs.prices."gemini/gemini-decision-1"]
 input_usd = 0.10
 output_usd = 0
+
+[costs.prices."gemini/gemini-decision-2"]
+input_usd = 0.10
+output_usd = 0.0
 
 [costs.prices."gemini/gemini-3.8-flash"]
 input_usd = 0.825
@@ -334,8 +338,8 @@ total_max = 3
 
 # M10: voice is opt-in; autoplay is on when voice is enabled.
 [tts]
-duration_scale = 0.8 # UI4 bench: 1.0 adds stray speech (102 chars in 80 clips), 0.8 removes it (15, mostly "あっ"), 0.7 starts clipping word ends.
-local_model = "auto" # GPU: q8_0, CPU: q4_k. Explicit q8_0 / q4_k also supported.
+duration_scale = 1.0 # Irodori-TTS v5 uses its own duration predictor.
+local_model = "auto" # GPU: v5 / q8_0, CPU: v5-MF / q4_k. Quantization can also be set explicitly.
 enabled = false
 autoplay = true
 autoplay_proactive = false # Speak-ups are not read aloud by default; the notice and bubble still appear.
@@ -346,16 +350,16 @@ device = "auto"
 cache_days = 7
 
 [tts.styles."speech.cpp"]
-mode = "emoji"
+mode = "instructions"
 [tts.styles."speech.cpp".values]
 neutral = ""
-smile = "😊"
-shy = "😳"
-surprised = "😮"
-sad = "😢"
-troubled = "😟"
-thinking = "🤔"
-pout = "😠"
+smile = "明るく楽しそうに、優しく微笑みながら自然に話す。"
+shy = "少し照れながら、柔らかく控えめに話す。"
+surprised = "驚いた調子で、少し弾むように話す。"
+sad = "少し寂しげで、落ち着いた優しい調子で話す。"
+troubled = "少し困ったように、気遣う調子で話す。"
+thinking = "少し考えながら、ゆったりとした調子で話す。"
+pout = "少しすねたように、親しみのある調子で話す。"
 
 [tts.styles.external]
 mode = "none"
@@ -424,8 +428,8 @@ keep = 5
 [display]
 split_replies = true
 delay_user = false
-read_seconds = 1.2
-typing_seconds = 2.5
+read_seconds = 0.6
+typing_seconds = 1.3
 user_delay_seconds = 1.0
 bubble_max_seconds = 1.5
 split_min_chars = 50
@@ -435,7 +439,7 @@ split_three_chars = 140
 [[advanced.presets]]
 id = "recommended_direct"
 label = "おすすめの組み合わせ（OpenAI と Gemini）"
-models = { decision = "gemini/gemini-decision-1", actor = "gemini/gemini-3.8-flash", judge = "openai/gpt-6-luna", steward = "openai/gpt-6-luna", embedding = "gemini/gemini-embedding-2", research = "gemini/gemini-3.8-flash", vision = "gemini/gemini-3.8-flash", stt = "gemini/gemini-3.8-flash" }
+models = { decision = "gemini/gemini-decision-2", actor = "gemini/gemini-3.8-flash", judge = "openai/gpt-6-luna", steward = "openai/gpt-6-luna", embedding = "gemini/gemini-embedding-2", research = "gemini/gemini-3.8-flash", vision = "gemini/gemini-3.8-flash", stt = "gemini/gemini-3.8-flash" }
 
 [[onboarding.actor_choices.gemini]]
 model = "gemini/gemini-3.8-flash"
